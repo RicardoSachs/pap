@@ -115,6 +115,36 @@ def test_coexisting_code_means_second_listing_not_recode(monkeypatch):
     assert not created, "re-code must reuse the ISIN's entity"
 
 
+def test_span_mode_tells_recode_from_listing_by_dates(monkeypatch):
+    # Backfill span: both codes are "in the file" (years of files), so
+    # presence alone cannot decide. Sequential windows = re-code (reuse
+    # entity 7); windows priced side by side = second listing (new entity).
+    calls = []
+    created = []
+    _patch_registry(monkeypatch, calls, resolved=7)
+    monkeypatch.setattr(discovery, "get_or_create_entity_id",
+                        lambda *a, **k: created.append(a) or 42)
+    monkeypatch.setattr(discovery, "_entity_sbs_codes", lambda conn, eid: {"NEW"})
+    row = pd.Series({"codigo_sbs": "OLD", "isin": "PE1000000001",
+                     "tipo_instrumento": "FMIV", "emisor": "X", "moneda": "USD"})
+    both = frozenset({"OLD", "NEW"})
+
+    def register(windows):
+        created.clear()
+        discovery._register_normal_instrument(
+            _Conn(), row, ["PX_LAST"], date(2020, 1, 2), "prices", "sbs", "daily",
+            file_codes=both, code_windows=windows)
+        return bool(created)
+
+    new = (date(2024, 6, 3), date(2026, 11, 27))
+    assert not register({"OLD": (date(2020, 1, 2), date(2024, 5, 31)), "NEW": new})
+    # a few transition days with both codes published is still a re-code
+    assert not register({"OLD": (date(2020, 1, 2), date(2024, 6, 5)), "NEW": new})
+    assert register({"OLD": (date(2020, 1, 2), date(2026, 11, 27)), "NEW": new})
+    # window unknown for one code: fall back to presence = second listing
+    assert register({"OLD": (date(2020, 1, 2), date(2024, 5, 31))})
+
+
 def test_synthetic_isin_is_any_trailing_letter():
     assert discovery._is_x_isin("PE100000000X")
     assert discovery._is_x_isin("CA136385101C")

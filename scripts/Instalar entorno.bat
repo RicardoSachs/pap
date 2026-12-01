@@ -8,6 +8,9 @@ rem   "Instalar entorno.bat"
 rem   "Instalar entorno.bat" C:\ruta\pypro_packs C:\ruta\dependencias-faltantes
 rem
 rem Sin argumentos busca las carpetas junto al proyecto y en Descargas.
+rem Lo normal es el paquete unico "complementos-pap" (Python 3.10 portable
+rem y todos los wheels en una sola carpeta); las carpetas sueltas de
+rem pypro_packs y dependencias-faltantes siguen sirviendo.
 rem El paso a paso completo esta en INSTALACION.md
 
 setlocal enabledelayedexpansion
@@ -21,6 +24,16 @@ rem ---- 1. Las carpetas de wheels ----------------------------------------
 set "PACKS=%~1"
 set "EXTRA=%~2"
 
+rem El paquete unico: una sola carpeta de wheels sirve de base y de extra.
+if "%PACKS%"=="" (
+  for %%D in (
+    "%USERPROFILE%\Downloads\complementos-pap\wheels"
+    "%~dp0..\..\complementos-pap\wheels"
+  ) do if exist "%%~D\*.whl" (
+    set "PACKS=%%~D"
+    set "EXTRA=%%~D"
+  )
+)
 if "%PACKS%"=="" (
   for %%D in (
     "%~dp0..\..\pypro_packs"
@@ -38,10 +51,11 @@ if "%EXTRA%"=="" (
 )
 
 if "%PACKS%"=="" (
-  echo No se encontro la carpeta de wheels de pypro_packs.
+  echo No se encontro la carpeta de wheels.
   echo.
-  echo   Descargala de https://github.com/gabdejo/pypro_packs
-  echo   y pasa su ruta:  "Instalar entorno.bat" C:\ruta\pypro_packs
+  echo   Descarga complementos-pap.zip y descomprimelo junto a la carpeta
+  echo   del proyecto o en Descargas:
+  echo   https://github.com/RicardoSachs/pap-instalacion/releases/latest
   echo.
   pause
   exit /b 1
@@ -75,6 +89,8 @@ if defined PYTHON_SPP set "PY=%PYTHON_SPP:"=%"
 set "PYARGS="
 if "%PY%"=="" (
   for %%P in (
+    "%USERPROFILE%\Downloads\complementos-pap\py_versions\3106\python.exe"
+    "%~dp0..\..\complementos-pap\py_versions\3106\python.exe"
     "%~dp0..\..\py_versions\3106\python.exe"
     "%~dp0..\..\py_versions-main\3106\python.exe"
     "%USERPROFILE%\Downloads\py_versions-main\3106\python.exe"
@@ -89,8 +105,9 @@ if "%PY%"=="" (
   if !errorlevel!==0 set "PY=python"
 )
 if "%PY%"=="" (
-  echo No se encontro Python. Descarga gabdejo/py_versions ^(carpeta 3106^)
-  echo y vuelve a correr esto, o define PYTHON_SPP con la ruta a python.exe
+  echo No se encontro Python. Descomprime complementos-pap.zip junto al
+  echo proyecto ^(trae py_versions\3106^) y vuelve a correr esto, o define
+  echo PYTHON_SPP con la ruta a python.exe
   pause
   exit /b 1
 )
@@ -128,7 +145,7 @@ if errorlevel 1 (
 rem ---- 5. Comprobacion ---------------------------------------------------
 echo.
 echo Comprobando...
-.venv\Scripts\python.exe -c "import sys, fastapi, uvicorn, pandas, psycopg, openpyxl, yaml, dotenv, multipart, playwright; print(f'  Python {sys.version.split()[0]} - pandas {pandas.__version__} - fastapi {fastapi.__version__} - todo importa')"
+.venv\Scripts\python.exe -c "import sys, fastapi, uvicorn, pandas, psycopg, openpyxl, yaml, dotenv, multipart, playwright, apscheduler, blpapi; print(f'  Python {sys.version.split()[0]} - pandas {pandas.__version__} - fastapi {fastapi.__version__} - todo importa')"
 if errorlevel 1 (
   echo.
   echo Falta alguna dependencia. Revisa el mensaje de arriba.

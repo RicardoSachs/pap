@@ -36,6 +36,9 @@ requests==2.34.2
 exchange_calendars==4.13.2
 pyodbc==5.3.0
 selenium==4.44.0
+# El scheduler del proyecto (scripts/scheduler.py): sin el, la tarea
+# "pgetl scheduler" muere al arrancar y no hay extraccion diaria.
+apscheduler==3.11.2
 
 # --- NO estan en pypro_packs: vienen de la release deps-py310 ---
 # https://github.com/RicardoSachs/pap/releases/tag/deps-py310

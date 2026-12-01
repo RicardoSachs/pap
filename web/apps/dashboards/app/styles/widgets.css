@@ -75,6 +75,40 @@
   .bm-editor-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
 }
 
+/* Benchmarks · Registry: the conversion of a constituent - a multiplier
+   and a divisor, each a chip or a search box whose matches open under it,
+   inside the cell (the table wrapper would clip a floating list). */
+.bm-conv { min-width: 260px; text-align: left; white-space: normal; }
+.bm-pick { display: flex; align-items: flex-start; gap: 6px; }
+.bm-pick + .bm-pick { margin-top: 6px; }
+.bm-pick-sign {
+  width: 14px; padding-top: 6px; text-align: center;
+  color: var(--text-secondary); font-family: var(--font-mono);
+}
+.bm-pick-box { flex: 1; min-width: 0; }
+.bm-pick-box input { width: 100%; }
+.bm-pick-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px;
+  border: 1px solid var(--s4); border-radius: 999px; font-size: 12px;
+}
+.bm-pick-chip button {
+  border: 0; background: none; color: var(--text-secondary); cursor: pointer;
+  padding: 2px 6px; border-radius: 999px; font-size: 11px;
+}
+.bm-pick-chip button:hover { color: var(--text-primary); background: var(--s3); }
+.bm-pick-list {
+  list-style: none; margin: 4px 0 0; padding: 0;
+  border: 1px solid var(--s4); border-radius: 8px; overflow: hidden;
+}
+.bm-pick-list li { border-top: 1px solid var(--s4); font-size: 12px; }
+.bm-pick-list li:first-child { border-top: 0; }
+.bm-pick-list li.dim { padding: 6px 10px; }
+.bm-pick-list button {
+  display: block; width: 100%; padding: 6px 10px; border: 0; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer; white-space: normal;
+}
+.bm-pick-list button:hover, .bm-pick-list button:focus-visible { background: var(--s3); }
+
 /* Benchmarks · Panel: the return windows. One fixed grid, the name column
    set and every window an equal share; under the minimum width the wrapper
    scrolls instead of clipping digits (the SPP windows table's rule). */

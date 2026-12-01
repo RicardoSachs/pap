@@ -132,6 +132,9 @@ def versions(procode: str) -> list[dict]:
                 "constituents": [{"series_id": c["series_id"], "label": c["label"],
                                   "weight": float(c["weight"]),
                                   "fx_series_id": c["fx_series_id"],
+                                  "fx_divisor_series_id": c["fx_divisor_series_id"],
+                                  "fx_procode": c["fx_procode"],
+                                  "fx_divisor_procode": c["fx_divisor_procode"],
                                   "procode": c["procode"], "field": c["field"],
                                   "source": c["source"]} for c in basket],
             })

@@ -40,6 +40,8 @@ class ConstituentIn(BaseModel):
     series_id: int
     weight: float
     fx_series_id: int | None = None
+    # The conversion factor is fx / fx_divisor, a missing side read as 1.
+    fx_divisor_series_id: int | None = None
 
 
 class VersionIn(BaseModel):

@@ -7,6 +7,11 @@
 #   python scripts/run_tracking_error.py ... --currency USD
 #   python scripts/run_tracking_error.py ... --halflife-days 126
 #   python scripts/run_tracking_error.py ... --window-days 504 --top 30
+#   python scripts/run_tracking_error.py ... --dump out/te_2026-11-20
+#
+# --dump writes the inputs and intermediate matrices as CSV (prices,
+# FX, returns before and after the backfill, covariance, per-asset
+# detail) so the number can be recomputed by hand; see _dump.
 #
 # Prints the tracking error, the same number with the short-history
 # names at zero volatility, coverage by tier, the largest contributors
@@ -41,6 +46,8 @@ def main() -> None:
                         help="EWMA half-life; default equal weights")
     parser.add_argument("--currency", default="PEN", help="reporting currency (default PEN)")
     parser.add_argument("--top", type=int, default=15, help="contributors to list (default 15)")
+    parser.add_argument("--dump", metavar="DIR",
+                        help="write the inputs and intermediate matrices as CSV into DIR")
     args = parser.parse_args()
 
     setup_logging("run_tracking_error")
@@ -84,6 +91,36 @@ def main() -> None:
         print(f"\nno FX series for: {', '.join(res['fx_missing'])} "
               f"(exposure treated as having no currency risk)")
     print("\nFX sources: " + ", ".join(f"{c}={p}" for c, p in sorted(res["fx_sources"].items())))
+
+    if args.dump:
+        _dump(res, Path(args.dump))
+
+
+def _dump(res: dict, out: Path) -> None:
+    """
+    Everything needed to redo the number by hand. Matrix columns are
+    asset keys (entity_id, or CCY_<code>); detail.csv maps key -> name.
+      detail.csv           weights, tier, n_obs, n_filled, beta, s2, contribution
+      prices.csv           local-currency prices read (PX_LAST back-adjusted)
+      fx.csv               FX levels, PEN per unit
+      returns_real.csv     daily log returns in PEN before the backfill (blank = missing)
+      returns_filled.csv   after the backfill, in the reporting currency
+      covariance.csv       annualised; TE = sqrt(active' * covariance * active)
+    covariance = cov(returns_filled) * 252, plus on each diagonal
+    s2 * n_filled / n_days * 252 (equal weights).
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    frames = {
+        "detail": res["detail"].rename_axis("key"),
+        "prices": res["asset_prices"].rename_axis("date"),
+        "fx": res["fx_prices"].rename_axis("date"),
+        "returns_real": res["returns"].rename_axis("date"),
+        "returns_filled": res["filled"].rename_axis("date"),
+        "covariance": res["cov"].rename_axis("key"),
+    }
+    for name, frame in frames.items():
+        frame.to_csv(out / f"{name}.csv")
+    print(f"\nDumped {', '.join(frames)} to {out}")
 
 
 if __name__ == "__main__":

@@ -262,10 +262,26 @@ def fx_mid(conn, start: date, end: date) -> tuple[pd.DataFrame, dict]:
 
 
 def names(conn, entity_ids: list[int]) -> dict:
-    """{str(entity_id): procode} for labelling the output."""
+    """
+    {str(entity_id): {name, procode}} for labelling the output. name is
+    the way the operator knows the instrument: the Bloomberg parsekyable
+    (not the '/isin/' bridge alias), else the ticker, else the entity
+    name, else the procode - same order as the benchmark series catalog.
+    """
     if not entity_ids:
         return {}
     cur = conn.cursor()
-    cur.execute("SELECT entity_id, procode FROM dim_entity WHERE entity_id = ANY(%s)",
-                (list(entity_ids),))
-    return {str(r["entity_id"]): r["procode"] for r in cur.fetchall()}
+    cur.execute(
+        """
+        SELECT e.entity_id, e.procode,
+               COALESCE(NULLIF(bbg.id_value, ''), NULLIF(ds.ticker, ''),
+                        NULLIF(e.name, ''), e.procode) AS name
+        FROM dim_entity e
+        LEFT JOIN dim_security ds ON ds.entity_id = e.entity_id
+        LEFT JOIN vw_entity_identifier_current bbg
+               ON  bbg.entity_id = e.entity_id AND bbg.id_type = 'parsekyable'
+               AND bbg.source = 'bloomberg' AND bbg.id_value NOT LIKE '/isin/%%'
+        WHERE e.entity_id = ANY(%s)
+        """, (list(entity_ids),))
+    return {str(r["entity_id"]): {"name": r["name"], "procode": r["procode"]}
+            for r in cur.fetchall()}

@@ -13,10 +13,11 @@
 # ---------------------------------------------------------------------------
 from __future__ import annotations
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel
 
 from src.configs.machine_config import machine_id, scraper_enabled
+from src.pipelines.prices.sbs.valor_cuota.extract import HISTORY_METRICS
 from src.pipelines.prices.sbs.valor_cuota.manual import register_values
 from src.pipelines.prices.sbs.valor_cuota.run import (
     LOAD_MODES, load_history, review_history, run_daily)
@@ -43,6 +44,19 @@ class ManualValues(BaseModel):
 class HistoryLoad(BaseModel):
     token: str
     mode: str = "missing"
+    # What the reviewed file carries: the unit value (the SBS file) or
+    # the AUM (ours). Must be the metric it was reviewed as.
+    metric: str = "valor_cuota"
+
+
+def _history_metric(metric: str) -> str:
+    metric = (metric or "").strip()
+    if metric not in HISTORY_METRICS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No historical load for the metric '{metric}'. "
+                   f"The ones there are: {', '.join(HISTORY_METRICS)}.")
+    return metric
 
 
 def _launch(action: str, func) -> dict:
@@ -84,14 +98,17 @@ def post_values(body: ManualValues) -> dict:
 # ---- Historical load (two steps) ---------------------------------------------
 
 @router.post("/history/review")
-async def post_history_review(file: UploadFile = File(...)) -> dict:
+async def post_history_review(file: UploadFile = File(...),
+                              metric: str = Query("valor_cuota")) -> dict:
     """
     First half: review the Excel without writing. The file is kept in
     memory under a token so confirming loads exactly what was reviewed.
+    `metric` says what the file carries (valor_cuota | fondo).
     """
+    metric = _history_metric(metric)
     raw = await read_upload(file)
     try:
-        report = review_history(raw)
+        report = review_history(raw, metric)
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     token = task.store_upload(raw, file.filename)
@@ -105,10 +122,12 @@ def post_history_load(body: HistoryLoad) -> dict:
     """Second half: write the reviewed file, in the chosen mode."""
     if body.mode not in LOAD_MODES:
         raise HTTPException(status_code=400, detail=f"Invalid mode: {body.mode}")
+    metric = _history_metric(body.metric)
     stored = task.read_upload(body.token)
     if stored is None:
         raise HTTPException(
             status_code=410,
             detail="The reviewed file is no longer in memory. Upload it again.")
-    return _launch(f"history load ({body.mode})",
-                   task.with_log(load_history, content=stored["data"], mode=body.mode))
+    return _launch(f"history load ({metric}, {body.mode})",
+                   task.with_log(load_history, content=stored["data"],
+                                 mode=body.mode, metric=metric))

@@ -63,6 +63,135 @@ function Sample({ sample, title }) {
   );
 }
 
+// What each historical Excel is, on screen. The unit value file is the
+// SBS's own; the AUM file is ours, with a template in the same layout.
+const HISTORY = {
+  valor_cuota: {
+    title: 'Unit value · historical load from Excel',
+    description: <>The SBS file <b>as downloaded</b> ("Valores cuota desde Agosto 1993",
+      sheet "Valor cuota diario"). It brings the unit value only, and an empty cell is
+      left as it is: the Excel never deletes.</>,
+    format: 'valor_cuota_history',
+    template: null,
+    accept: '.xls,.xlsx',
+    empty: 'Choose the SBS Excel and you will see what it brings here, before anything touches the database.',
+  },
+  fondo: {
+    title: 'AUM · historical load from Excel',
+    description: <>The size of each fund <b>in soles</b>, laid out like the SBS file: a row
+      with the fund types, the AFP names under it, the dates down column A. The table
+      icon draws it and the template brings it ready to fill. An empty cell is left as
+      it is: the Excel never deletes.</>,
+    format: 'aum_history',
+    template: '/api/spp/history/template?metric=fondo',
+    accept: '.xlsx',
+    empty: 'Choose the AUM Excel and you will see what it brings here, before anything touches the database.',
+  },
+};
+
+// One historical load: review under a token, then load in the chosen mode.
+// The same block serves every metric that has a historical Excel; `metric`
+// travels with both steps so the file is loaded as what it was reviewed as.
+function HistoryUpload({ metric, busy, start, onTaskDone, footer = null }) {
+  const spec = HISTORY[metric];
+  const ref = useRef(null);
+  const [name, setName] = useState('No file selected');
+  const [report, setReport] = useState(null);
+  const [token, setToken] = useState(null);
+  const [echo, setEcho] = useState('');
+
+  const review = async () => {
+    const f = ref.current?.files?.[0];
+    if (!f) return;
+    setName(`${f.name} · reviewing…`); setReport(null); setToken(null); setEcho('');
+    const fd = new FormData(); fd.append('file', f);
+    const r = await apiSend(`/api/spp/history/review?metric=${metric}`, 'POST', fd, true);
+    if (!r.ok) {
+      setName(f.name);
+      setEcho({ ok: false, text: r.data.detail });
+      return;
+    }
+    setName(`${f.name} · reviewed, nothing written yet`);
+    setReport(r.data.report);
+    setToken(r.data.token);
+  };
+
+  const load = async (mode) => {
+    if (!token || !report) return;
+    const msg = mode === 'missing'
+      ? 'Load what is missing: adds new dates and fills empty cells. Changes no value that already has data. Continue?'
+      : `Load and correct: besides adding what is missing, REPLACES ${nInt(report.changed_cells)} cell(s) that differ from the file. Continue?`;
+    if (!window.confirm(msg)) return;
+    const r = await apiSend('/api/spp/history/load', 'POST', { token, mode, metric });
+    if (!r.ok) { setEcho({ ok: false, text: r.data.detail }); return; }
+    setEcho({ ok: true, text: 'Saving to the database…' });
+    start(r.data.action, onTaskDone((t) => {
+      if (t.error) {
+        setEcho({ ok: false, text: 'The load failed and nothing new was saved. You can retry without uploading the file again.' });
+      } else {
+        setEcho({ ok: true, text: `Loaded in ${mode === 'missing' ? 'missing-only' : 'correct'} mode.` });
+        setToken(null);
+      }
+    }));
+  };
+
+  const rows = (i) => [
+    ['File', `${i.file} · ${nInt(Math.round(i.bytes / 1024))} KB`],
+    ['Content', `${nInt(i.dates)} dates · ${i.series} series · ${nInt(i.values)} values`],
+    ['Range', `${fDate(i.from)} to ${fDate(i.to)}`],
+    ['New dates', `${nInt(i.new_dates)}${i.new_cells ? ` · ${nInt(i.new_cells)} values` : ''}`],
+    ['Already in the book', nInt(i.known_dates)],
+    ['Empty cells that would be filled', nInt(i.fill_cells)],
+    ['Cells that differ from the book', nInt(i.changed_cells)],
+    ['Identical cells', nInt(i.unchanged_cells)],
+  ];
+
+  return (
+    <FileUpload
+      ref={ref}
+      title={spec.title}
+      description={spec.description}
+      format={spec.format}
+      template={spec.template}
+      accept={spec.accept}
+      onChange={review}
+      fileName={name}
+      actions={token && (<>
+        <button className="btn primary" disabled={busy}
+          onClick={() => load('missing')}>Load what is missing</button>
+        <button className="btn danger" disabled={busy}
+          onClick={() => load('replace')}>Load and correct</button>
+      </>)}
+      echo={echo}
+      footer={footer}
+      previewStatus={report && `${report.file} · ${nInt(report.dates)} dates · ${fDate(report.from)} to ${fDate(report.to)}. Nothing has been saved.`}
+      preview={report && (<>
+        <Report rows={rows(report)} />
+        {report.changed_cells > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <p className="page-sub"><b>{nInt(report.changed_cells)}</b> cell(s)
+              hold a value today that differs from the file. They only change with
+              "Load and correct":</p>
+            <Report rows={report.examples.map((e) =>
+              [`${fDate(e.date)} · ${e.series}`, `${e.book} → ${e.file}`])} />
+          </div>
+        )}
+        {report.total_future > 0 && (
+          <p className="page-sub"><b>{report.total_future}</b> future date(s) were
+            discarded: {report.future_dates.join(', ')}.</p>
+        )}
+        {report.unknown_afps?.length > 0 && (
+          <p className="page-sub flag-warn">The file carries AFPs that are not in the
+            registry: <b>{report.unknown_afps.join(', ')}</b>. Their data will not load
+            until they are declared in config/afps.yaml.</p>
+        )}
+        <Sample sample={report.sample} title="Last rows of the file" />
+      </>)}
+      previewEmpty={spec.empty}
+    />
+  );
+}
+
 export default function SppCargaPage() {
   const [cfg, setCfg] = useState(null);
   const [status, setStatus] = useState(null);
@@ -213,59 +342,6 @@ export default function SppCargaPage() {
     loadStatus();
   };
 
-  // ---- historical load ----
-  const hRef = useRef(null);
-  const [hName, setHName] = useState('No file selected');
-  const [hReport, setHReport] = useState(null);
-  const [hToken, setHToken] = useState(null);
-  const [hEcho, setHEcho] = useState('');
-
-  const reviewHistory = async () => {
-    const f = hRef.current?.files?.[0];
-    if (!f) return;
-    setHName(`${f.name} · reviewing…`); setHReport(null); setHToken(null); setHEcho('');
-    const fd = new FormData(); fd.append('file', f);
-    const r = await apiSend('/api/spp/history/review', 'POST', fd, true);
-    if (!r.ok) {
-      setHName(f.name);
-      setHEcho({ ok: false, text: r.data.detail });
-      return;
-    }
-    setHName(`${f.name} · reviewed, nothing written yet`);
-    setHReport(r.data.report);
-    setHToken(r.data.token);
-  };
-
-  const loadHistory = async (mode) => {
-    if (!hToken || !hReport) return;
-    const msg = mode === 'missing'
-      ? 'Load what is missing: adds new dates and fills empty cells. Changes no value that already has data. Continue?'
-      : `Load and correct: besides adding what is missing, REPLACES ${nInt(hReport.changed_cells)} cell(s) that differ from the file. Continue?`;
-    if (!window.confirm(msg)) return;
-    const r = await apiSend('/api/spp/history/load', 'POST', { token: hToken, mode });
-    if (!r.ok) { setHEcho({ ok: false, text: r.data.detail }); return; }
-    setHEcho({ ok: true, text: 'Saving to the database…' });
-    start(r.data.action, onTaskDone((t) => {
-      if (t.error) {
-        setHEcho({ ok: false, text: 'The load failed and nothing new was saved. You can retry without uploading the file again.' });
-      } else {
-        setHEcho({ ok: true, text: `Loaded in ${mode === 'missing' ? 'missing-only' : 'correct'} mode.` });
-        setHToken(null);
-      }
-    }));
-  };
-
-  const historyRows = (i) => [
-    ['File', `${i.file} · ${nInt(Math.round(i.bytes / 1024))} KB`],
-    ['Content', `${nInt(i.dates)} dates · ${i.series} series · ${nInt(i.values)} values`],
-    ['Range', `${fDate(i.from)} to ${fDate(i.to)}`],
-    ['New dates', `${nInt(i.new_dates)}${i.new_cells ? ` · ${nInt(i.new_cells)} values` : ''}`],
-    ['Already in the book', nInt(i.known_dates)],
-    ['Empty cells that would be filled', nInt(i.fill_cells)],
-    ['Cells that differ from the book', nInt(i.changed_cells)],
-    ['Identical cells', nInt(i.unchanged_cells)],
-  ];
-
   const metricStep = rMetric === 'valor_cuota' ? '0.0000001' : '0.01';
 
   return (
@@ -397,54 +473,17 @@ export default function SppCargaPage() {
       </div>
 
       {/* ===== 3 · Historical load from Excel ===== */}
-      <FileUpload
-        ref={hRef}
-        title="Unit value · historical load from Excel"
-        description={<>The SBS file <b>as downloaded</b> ("Valores cuota desde Agosto 1993",
-          sheet "Valor cuota diario"). It brings the unit value only, and an empty cell is
-          left as it is: the Excel never deletes.</>}
-        format="valor_cuota_history"
-        accept=".xls,.xlsx"
-        onChange={reviewHistory}
-        fileName={hName}
-        actions={hToken && (<>
-          <button className="btn primary" disabled={busy}
-            onClick={() => loadHistory('missing')}>Load what is missing</button>
-          <button className="btn danger" disabled={busy}
-            onClick={() => loadHistory('replace')}>Load and correct</button>
-        </>)}
-        echo={hEcho}
+      <HistoryUpload metric="valor_cuota" busy={busy} start={start} onTaskDone={onTaskDone}
         footer={<>
           <a className="btn" target="_blank" rel="noreferrer"
             href="https://www.sbs.gob.pe/app/stats/EstadisticaSistemaFinancieroResultadosHist.asp?c=FP-130706&Y=0">
             Open the SBS page</a>
           <a className="btn" href={apiUrl('/api/spp/export')}>↓ Download the whole book · CSV</a>
-        </>}
-        previewStatus={hReport && `${hReport.file} · ${nInt(hReport.dates)} dates · ${fDate(hReport.from)} to ${fDate(hReport.to)}. Nothing has been saved.`}
-        preview={hReport && (<>
-          <Report rows={historyRows(hReport)} />
-          {hReport.changed_cells > 0 && (
-            <div style={{ marginTop: 8 }}>
-              <p className="page-sub"><b>{nInt(hReport.changed_cells)}</b> cell(s)
-                hold a value today that differs from the file. They only change with
-                "Load and correct":</p>
-              <Report rows={hReport.examples.map((e) =>
-                [`${fDate(e.date)} · ${e.series}`, `${e.book} → ${e.file}`])} />
-            </div>
-          )}
-          {hReport.total_future > 0 && (
-            <p className="page-sub"><b>{hReport.total_future}</b> future date(s) were
-              discarded: {hReport.future_dates.join(', ')}.</p>
-          )}
-          {hReport.unknown_afps?.length > 0 && (
-            <p className="page-sub flag-warn">The file carries AFPs that are not in the
-              registry: <b>{hReport.unknown_afps.join(', ')}</b>. Their data will not load
-              until they are declared in config/afps.yaml.</p>
-          )}
-          <Sample sample={hReport.sample} title="Last rows of the file" />
-        </>)}
-        previewEmpty="Choose the SBS Excel and you will see what it brings here, before anything touches the database."
-      />
+        </>} />
+
+      {/* ===== 4 · Historical load of the AUM ===== */}
+      <HistoryUpload metric="fondo" busy={busy} start={start} onTaskDone={onTaskDone}
+        footer={<a className="btn" href={apiUrl('/api/spp/export?metric=fondo')}>↓ Download the AUM book · CSV</a>} />
 
     </div>
   );

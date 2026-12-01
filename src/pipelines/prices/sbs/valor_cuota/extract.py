@@ -38,6 +38,13 @@ PAGE_METRICS = ["cuotas", "fondo_soles", "valor_cuota"]
 
 HISTORY_SHEET = "Valor cuota diario"
 
+# Metrics a historical Excel can bring -> the staging column they fill.
+# The unit value comes in the SBS's own file; the AUM (fund size in soles)
+# comes in a file of ours with the same layout (template.py draws it).
+HISTORY_METRICS = {"valor_cuota": "valor_cuota", "fondo": "fondo_soles"}
+# How far down the fund-type header row is looked for in a file of ours.
+HEADER_SCAN_ROWS = 20
+
 # Staging `channel` values: which of the two SBS publications a row came
 # from. `source` is the feed's source value (afps.SOURCE_SBS_SPP).
 CHANNEL_DAILY = "daily_page"
@@ -122,14 +129,46 @@ def parse_daily(html: str, unknown_afps: set | None = None) -> pd.DataFrame:
     return df
 
 
+def _history_header_row(raw: pd.DataFrame) -> int:
+    """Index of the row that carries the 'Fondo Tipo N' groups in a file
+    of ours: the first one, near the top, with such a cell past column A."""
+    for r in range(min(HEADER_SCAN_ROWS, len(raw) - 1)):
+        if any(RE_FUND.search(str(c or "")) for c in raw.iloc[r, 1:]):
+            return r
+    raise ValueError(
+        "No row with the fund types ('Fondo Tipo 0' ... 'Fondo Tipo 3') was "
+        f"found in the first {HEADER_SCAN_ROWS} rows. Use the template: one "
+        "row with the fund types, the AFP names under it, the dates in "
+        "column A.")
+
+
 def parse_history(content: bytes,
-                  unknown_afps: set | None = None) -> pd.DataFrame:
+                  unknown_afps: set | None = None,
+                  metric: str = "valor_cuota") -> pd.DataFrame:
     """
-    Long DataFrame [afp, fondo, valor_cuota, date] from the SBS monthly
-    XLS (since Aug 1993). The file is named .xls but is xlsx inside, so
-    it is read by content, not extension. `unknown_afps` accumulates
-    unknown AFP names for the review report.
+    Long DataFrame [afp, fondo, <value column>, date] from a historical
+    Excel. The value column is the staging column of `metric`
+    (HISTORY_METRICS): 'valor_cuota' reads the SBS monthly XLS (since Aug
+    1993) from its named sheet, with the groups on row 3; any other
+    metric reads a file of ours with the same layout from its first
+    sheet, the groups wherever they are near the top. The SBS file is
+    named .xls but is xlsx inside, so it is read by content, not
+    extension. `unknown_afps` accumulates unknown AFP names for the
+    review report.
     """
+    if metric not in HISTORY_METRICS:
+        raise ValueError(f"No historical load for the metric '{metric}'.")
+    value_col = HISTORY_METRICS[metric]
+    if metric != "valor_cuota":
+        try:
+            raw = pd.read_excel(io.BytesIO(content), sheet_name=0,
+                                header=None, engine="openpyxl")
+        except Exception as exc:
+            raise ValueError(
+                "The file could not be opened as Excel. Save it as .xlsx "
+                "with the layout of the template.") from exc
+        top = _history_header_row(raw)
+        return _history_rows(raw, top, value_col, unknown_afps)
     try:
         raw = pd.read_excel(io.BytesIO(content), sheet_name=HISTORY_SHEET,
                             header=None, engine="openpyxl")
@@ -145,8 +184,15 @@ def parse_history(content: bytes,
             f"The file has no sheet named '{HISTORY_SHEET}'. It has: "
             f"{', '.join(sheets)}.") from exc
 
-    groups = raw.iloc[2].ffill()   # row 3: 'Fondo Tipo 0..3' (merged cells)
-    afp_header = raw.iloc[3]       # row 4: AFP inside each group
+    return _history_rows(raw, 2, value_col, unknown_afps)
+
+
+def _history_rows(raw: pd.DataFrame, top: int, value_col: str,
+                  unknown_afps: set | None) -> pd.DataFrame:
+    """The shared body: `top` is the row of the fund-type groups (merged
+    cells), the AFP names sit on the next one and the dates under them."""
+    groups = raw.iloc[top].ffill()     # 'Fondo Tipo 0..3' (merged cells)
+    afp_header = raw.iloc[top + 1]     # AFP inside each group
 
     column_map: dict[int, tuple[str, int]] = {}
     if unknown_afps is None:
@@ -166,7 +212,7 @@ def parse_history(content: bytes,
         raise ValueError("The history XLS columns could not be mapped to any AFP.")
 
     rows = []
-    for _, row in raw.iloc[4:].iterrows():
+    for _, row in raw.iloc[top + 2:].iterrows():
         # dayfirst: the SBS file carries typed dates, but a re-saved or
         # hand-edited workbook can bring them as dd/mm TEXT - without this,
         # days <= 12 silently parse month-first and land on wrong dates.
@@ -177,13 +223,13 @@ def parse_history(content: bytes,
             v = _num(row.iloc[i])
             if v is not None:
                 rows.append({"afp": key, "fondo": fund,
-                             "valor_cuota": v, "date": day.date()})
+                             value_col: v, "date": day.date()})
 
     if not rows:
-        raise ValueError("The history XLS brought no valor cuota values.")
+        raise ValueError("The history XLS brought no values.")
     df = pd.DataFrame(rows)
     logger.info(f"History XLS: {df['date'].nunique()} dates "
-                f"({df['date'].min()} to {df['date'].max()}) - valor cuota only.")
+                f"({df['date'].min()} to {df['date'].max()}) - {value_col} only.")
     return df
 
 

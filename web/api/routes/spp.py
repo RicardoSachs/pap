@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 
-from web.api.routes._spp_common import iso_date
+from src.pipelines.prices.sbs.valor_cuota.template import history_template
+from web.api.routes._spp_common import XLSX, iso_date
 from web.api.services import spp as svc
 
 router = APIRouter(prefix="/api/spp", tags=["spp"])
@@ -71,6 +72,22 @@ def get_table(limit: int = Query(60, ge=0, le=20000, description="0 = the whole 
               metric: str = Query("valor_cuota"),
               fund: str = Query("all")) -> dict:
     return svc.table(limit or None, metric.strip(), fund.strip().lower())
+
+
+@router.get("/history/template")
+def get_history_template(metric: str = Query("fondo")) -> Response:
+    """The Excel to fill in for a historical load of `metric`: the layout
+    the reader expects, with three example rows in place."""
+    try:
+        data = history_template(metric.strip())
+    except KeyError:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No historical template for the metric '{metric}'.") from None
+    return Response(
+        content=data, media_type=XLSX,
+        headers={"Content-Disposition":
+                 f'attachment; filename="spp_{metric.strip()}_history_template.xlsx"'})
 
 
 @router.get("/export")

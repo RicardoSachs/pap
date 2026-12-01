@@ -110,6 +110,31 @@
 .fmt-example td { white-space: nowrap; font-family: var(--font-mono); }
 .fmt-req { color: var(--brand); margin-left: 2px; }
 .fmt-footer { font-size: 12px; color: var(--text-muted); margin: 8px 0 14px; }
+/* The drawn sheet: an Excel grid in small, with the letters and numbers
+   of its headers and the cells the reader looks for tinted by kind. */
+.fmt-sheet table { font-size: 11.5px; border-collapse: collapse; }
+.fmt-sheet th, .fmt-sheet td {
+  border: 1px solid var(--s4); padding: 3px 8px; white-space: nowrap;
+  font-family: var(--font-mono);
+}
+.fmt-sheet th {
+  background: var(--s2); color: var(--text-muted); font-weight: 400;
+  text-align: center; min-width: 26px;
+}
+.fmt-sheet td { text-align: right; color: var(--text-secondary); }
+.fmt-sheet td.fmt-cell-title { text-align: left; color: var(--text-muted); font-style: italic; }
+.fmt-sheet td.fmt-cell-corner { text-align: left; color: var(--text-muted); }
+.fmt-sheet td.fmt-cell-more { text-align: left; color: var(--text-muted); font-family: inherit; }
+.fmt-sheet td.fmt-cell-group { text-align: center; font-weight: 600; color: var(--text-primary); }
+.fmt-sheet td.fmt-cell-afp { text-align: center; color: var(--text-primary); }
+.fmt-sheet td.fmt-cell-date { text-align: left; color: var(--text-primary); }
+.fmt-cell-group { background: color-mix(in srgb, var(--brand) 26%, transparent); }
+.fmt-cell-afp { background: color-mix(in srgb, var(--brand) 12%, transparent); }
+.fmt-cell-date { background: color-mix(in srgb, var(--text-primary) 10%, transparent); }
+.fmt-sheet-tab { font-size: 12px; color: var(--text-muted); margin: 6px 0 0; }
+.fmt-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 0; font-size: 12px; color: var(--text-secondary); }
+.fmt-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.fmt-legend i { width: 12px; height: 12px; border: 1px solid var(--s4); display: inline-block; }
 .fmt-notes { margin: 14px 0 0; padding-left: 18px; }
 .fmt-notes li { font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; max-width: 80ch; }
 

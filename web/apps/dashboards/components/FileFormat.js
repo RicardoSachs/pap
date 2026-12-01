@@ -8,6 +8,12 @@
 // words what the row already shows, and the window needed a scroll to say
 // less.
 //
+// A file that is not a flat table - the SPP histories, with two header
+// rows and a block per fund type - comes as `sheet` instead: the grid of
+// cells, drawn here the way Excel shows it (column letters, row numbers,
+// merged cells), with the cells the reader looks for tinted. The notes
+// under it say only what the picture cannot.
+//
 // The columns come from /api/formats/{key}, derived from the SAME constants
 // the reader parses with. Writing them here by hand would have been shorter
 // and would have started lying the day someone adds a column alias.
@@ -21,6 +27,57 @@ import { useEffect, useRef, useState } from 'react';
 
 import { apiGet } from '../lib/api';
 import { apiUrl } from '../lib/spp';
+
+// Column letter of a 0-based index: A..Z, AA..
+const letter = (i) => (i < 26 ? '' : String.fromCharCode(64 + Math.floor(i / 26)))
+  + String.fromCharCode(65 + (i % 26));
+
+// What each tint means, in the order the eye meets them on the sheet.
+const SHEET_LEGEND = [
+  ['group', 'Fund type, merged over its AFPs'],
+  ['afp', 'AFP name'],
+  ['date', 'Date, in column A'],
+  ['value', 'Value'],
+];
+
+// The file as it looks in Excel. Rows after the examples continue the same
+// way, which the last row of dots says.
+function Sheet({ sheet }) {
+  const width = Math.max(...sheet.rows.map((r) => r.reduce((n, c) => n + c.span, 0)));
+  return (
+    <>
+      <div className="table-wrap fmt-sheet">
+        <table>
+          <thead><tr>
+            <th className="fmt-sheet-corner" />
+            {Array.from({ length: width }, (_, i) => <th key={i}>{letter(i)}</th>)}
+          </tr></thead>
+          <tbody>
+            {sheet.rows.map((row, r) => (
+              <tr key={r}>
+                <th>{r + 1}</th>
+                {row.map((c, i) => (
+                  <td key={i} colSpan={c.span} className={`fmt-cell-${c.kind}`}>{c.text}</td>
+                ))}
+              </tr>
+            ))}
+            <tr>
+              <th>⋮</th>
+              <td className="fmt-cell-date">⋮</td>
+              <td colSpan={width - 1} className="fmt-cell-more">one row per date, as far back as the file goes</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="fmt-sheet-tab">Sheet: <b>{sheet.name}</b></div>
+      <div className="fmt-legend">
+        {SHEET_LEGEND.map(([kind, text]) => (
+          <span key={kind}><i className={`fmt-cell-${kind}`} />{text}</span>
+        ))}
+      </div>
+    </>
+  );
+}
 
 export default function FileFormat({ formatKey, label = 'See the format' }) {
   const [open, setOpen] = useState(false);
@@ -105,11 +162,14 @@ export default function FileFormat({ formatKey, label = 'See the format' }) {
                     </p>
                   </>
                 ) : (
-                  /* No table to show - it is someone else's sheet, the SBS's -
-                     so it has to be said in words or the icon would open empty. */
-                  <ul className="fmt-notes">
-                    {(data.notes || []).map((n) => <li key={n}>{n}</li>)}
-                  </ul>
+                  /* Not a flat table: the sheet is drawn as it looks in Excel,
+                     and the notes say only what the picture cannot. */
+                  <>
+                    {data.sheet && <Sheet sheet={data.sheet} />}
+                    <ul className="fmt-notes">
+                      {(data.notes || []).map((n) => <li key={n}>{n}</li>)}
+                    </ul>
+                  </>
                 )}
 
                 {data.template && (

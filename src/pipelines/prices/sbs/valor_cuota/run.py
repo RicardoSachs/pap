@@ -44,8 +44,8 @@ from src.db.connection import get_connection
 from src.db.queries import update_series_run_metadata
 from src.pipelines.prices.sbs.valor_cuota import afps
 from src.pipelines.prices.sbs.valor_cuota.extract import (
-    CHANNEL_DAILY, CHANNEL_HISTORY, load_stg, parse_daily, parse_history,
-    prepare_stg)
+    CHANNEL_DAILY, CHANNEL_HISTORY, HISTORY_METRICS, load_stg, parse_daily,
+    parse_history, prepare_stg)
 from src.pipelines.prices.sbs.valor_cuota.loader import load_facts
 from src.pipelines.prices.sbs.valor_cuota.transform import transform
 from src.shared.paths import DATA_DIR
@@ -166,9 +166,11 @@ def run_history(file: Path | None = None, download: bool = False,
     return load_history(content, mode="replace" if force else "missing")
 
 
-def load_history(content: bytes, mode: str = "missing") -> dict:
+def load_history(content: bytes, mode: str = "missing",
+                 metric: str = "valor_cuota") -> dict:
     """
-    Writes an already-reviewed XLS in the chosen mode.
+    Writes an already-reviewed XLS in the chosen mode. `metric` says what
+    the file carries: the unit value (the SBS file) or the AUM (ours).
 
     missing:  inserts what the book does not have - new dates AND
               missing cells of known dates (in long format both are
@@ -183,7 +185,7 @@ def load_history(content: bytes, mode: str = "missing") -> dict:
     # fresh database an empty series_map would silently drop every value
     # and report the load as done.
     ensure_registered()
-    raw_df = parse_history(content)
+    raw_df = parse_history(content, metric=metric)
     # Future dates in a hand-edited file must not enter the book.
     raw_df = raw_df[raw_df["date"] <= date.today()].reset_index(drop=True)
     if raw_df.empty:
@@ -195,6 +197,7 @@ def load_history(content: bytes, mode: str = "missing") -> dict:
 
     result = _facts_from(stg_df, force=(mode == "replace"))
     result["mode"] = mode
+    result["metric"] = metric
     return result
 
 
@@ -223,15 +226,19 @@ def _facts_from(stg_df: pd.DataFrame, force: bool) -> dict:
 
 # ---- Review (first half of a two-step upload) -----------------------
 
-def review_history(content: bytes) -> dict:
+def review_history(content: bytes, metric: str = "valor_cuota") -> dict:
     """
     Reads the XLS and says exactly what would happen, writing nothing.
     The report it returns is what a caller shows before choosing the
-    load mode.
+    load mode. `metric` is what the file carries (HISTORY_METRICS).
     """
     ensure_registered()
     unknown_afps: set[str] = set()
-    df = parse_history(content, unknown_afps)
+    df = parse_history(content, unknown_afps, metric)
+    value_col = HISTORY_METRICS[metric]
+    # The unit value is compared to the last decimal; an AUM in soles is
+    # the same figure when it agrees to the cent.
+    tolerance = 1e-9 if metric == "valor_cuota" else 0.005
 
     today = date.today()
     future_dates = sorted(str(d) for d in df["date"].unique() if d > today)
@@ -240,7 +247,7 @@ def review_history(content: bytes) -> dict:
     if df.empty:
         raise ValueError("Every date in the file is in the future.")
 
-    # Current book (valor cuota only - the XLS brings nothing else),
+    # Current book of that metric only - the XLS brings nothing else -
     # keyed by (afp, fondo, date).
     with get_connection() as conn:
         cur = conn.cursor()
@@ -251,9 +258,9 @@ def review_history(content: bytes) -> dict:
             JOIN series_registry sr ON sr.series_id = fp.series_id
             JOIN dim_entity e ON e.entity_id = sr.entity_id
             WHERE e.procode LIKE 'SPP\\_%%' AND e.entity_type = 'fund'
-              AND sr.source = %s AND sr.field = 'PX_LAST'
+              AND sr.source = %s AND sr.field = %s
             """,
-            (afps.SOURCE_SBS_SPP,))
+            (afps.SOURCE_SBS_SPP, afps.METRIC_FIELD[metric]))
         rows = cur.fetchall()
     book: dict[tuple, float] = {}
     book_dates: set = set()
@@ -272,7 +279,7 @@ def review_history(content: bytes) -> dict:
     examples = []
     # zip instead of iterrows: ~100k cells inside the request the user
     # is waiting on for the review report.
-    for afp, fund, day, v in zip(df["afp"], df["fondo"], df["date"], df["valor_cuota"]):
+    for afp, fund, day, v in zip(df["afp"], df["fondo"], df["date"], df[value_col]):
         v = float(v)
         if day in new_dates:
             new_cells += 1
@@ -280,7 +287,7 @@ def review_history(content: bytes) -> dict:
         current = book.get((afp, int(fund), day))
         if current is None:
             fill_cells += 1
-        elif abs(current - v) > 1e-9:
+        elif abs(current - v) > tolerance:
             changed_cells += 1
             if len(examples) < 12:
                 examples.append({
@@ -292,6 +299,7 @@ def review_history(content: bytes) -> dict:
             unchanged_cells += 1
 
     return {
+        "metric": metric,
         "series": int(df.groupby(["afp", "fondo"]).ngroups),
         "dates": int(df["date"].nunique()),
         "from": str(df["date"].min()),
@@ -308,17 +316,18 @@ def review_history(content: bytes) -> dict:
         "total_future": len(future_dates),
         "unknown_afps": sorted(unknown_afps),
         "book_dates": len(book_dates),
-        "sample": _file_sample(df),
+        "sample": _file_sample(df, value_col),
     }
 
 
-def _file_sample(df: pd.DataFrame, rows: int = 15) -> dict:
+def _file_sample(df: pd.DataFrame, value_col: str = "valor_cuota",
+                 rows: int = 15) -> dict:
     """Last rows of the file in wide form, most recent first - the
     visual half of the review: counts say HOW MUCH enters, the sample
     lets one check it enters RIGHT."""
     wide = (df.assign(col=[f"{afps.name_of(a)} F{f}"
                            for a, f in zip(df["afp"], df["fondo"])])
-            .pivot_table(index="date", columns="col", values="valor_cuota",
+            .pivot_table(index="date", columns="col", values=value_col,
                          aggfunc="last")
             .sort_index(ascending=False).head(rows))
     return {

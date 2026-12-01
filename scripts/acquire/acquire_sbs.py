@@ -83,7 +83,8 @@ def main() -> None:
     raw_dir = VP_SBS_DIR_LEGACY if args.legacy else None
     sbs_files = SBS_FILES_LEGACY if args.legacy else None
 
-    if not args.force and all_files_present(run_date, args.file_types, raw_dir, sbs_files):
+    if not args.force and all_files_present(run_date, args.file_types, raw_dir, sbs_files,
+                                            include_optional=True):
         logger.info(f'All files present. Use --force to re-download')
         sys.exit(0)
 

@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from src.db.onboard import SeriesConflict
+from src.pipelines.analytics.benchmark.removal import BenchmarkInUse
 from web.api.routes._spp_common import XLSX, iso_date
 from web.api.services import benchmarks as svc
 from web.api.services import task_slot as task
@@ -188,6 +189,8 @@ def delete_benchmark(procode: str) -> dict:
         result = svc.delete(procode)
     except LookupError:
         raise _not_found(procode) from None
+    except BenchmarkInUse as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     return {"ok": True, **result}
 
 

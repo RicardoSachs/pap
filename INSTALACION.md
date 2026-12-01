@@ -20,28 +20,35 @@ viajan con el mismo zip; la base se pone al día con `Crear base.bat`
 
 ## 0. Qué descargar
 
-Cuatro descargas, todas desde el navegador de esa misma máquina:
+Dos zips, los dos desde la misma página, con el navegador de esa
+máquina:
 
-| Qué | De dónde |
+**https://github.com/RicardoSachs/pap-instalacion/releases/latest**
+
+| Zip | Qué trae |
 |---|---|
-| **El proyecto** | `https://github.com/RicardoSachs/pap/archive/refs/heads/cambios_vc.zip` (2 MB — incluye el tablero ya compilado) |
-| **Python 3.10** | `https://github.com/gabdejo/py_versions` → carpeta `3106`. Si esa máquina ya tiene Python 3.10, sáltatelo |
-| **Las librerías** | `https://github.com/gabdejo/pypro_packs` — el wheelhouse que ya usas |
-| **Lo que falta** | `https://github.com/RicardoSachs/pap/releases/download/deps-py310/dependencias-faltantes-py310.zip` (44 MB) |
+| **`pap.zip`** | El proyecto, con el tablero ya compilado. Dentro viene la carpeta `pap`. |
+| **`complementos-pap.zip`** | Todo lo demás que la instalación necesita, en la carpeta `complementos-pap`. |
 
-Esa última descarga trae los paquetes que **no están** en
-`pypro_packs` y el proyecto necesita:
+`complementos-pap` trae tres carpetas:
 
-- **`python-multipart`** — sin él la API ni siquiera arranca: FastAPI lo
-  exige para recibir archivos, y de eso depende la carga del XLS
-  histórico.
-- **`playwright`** (con `pyee` y `greenlet`) — la extracción de la SBS.
-- **`blpapi`** — la API de Bloomberg, que usan los pipelines de precios
-  del repositorio base. Se instala en todas las máquinas (el wheel trae
-  su propia DLL) y solo trabaja donde el `.env` dice `BLOOMBERG_ENABLED=true`.
+- **`py_versions\3106`** — Python 3.10.6 portable. No se instala: se usa
+  tal cual.
+- **`wheels`** — las librerías del proyecto y sus dependencias, y nada
+  más: las de `requirements-oficina.txt`, tomadas del wheelhouse
+  `gabdejo/pypro_packs`, más las que ese wheelhouse no tiene
+  (`python-multipart`, sin el que la API no arranca; `playwright`, la
+  extracción de la SBS; `blpapi`, la API de Bloomberg, que se instala en
+  todas las máquinas y solo trabaja donde el `.env` dice
+  `BLOOMBERG_ENABLED=true`).
+- **`chrome_drivers`** — el chromedriver más reciente de
+  `gabdejo/chrome_drivers`. El tablero SPP **no** lo usa (abre tu Chrome
+  real); solo hace falta en la máquina que hace la adquisición del
+  extranet de la SBS.
 
-Descomprime cada zip en una carpeta que puedas ubicar; el instalador
-del paso 3 las busca solo si están junto al proyecto o en *Descargas*.
+Descomprime `complementos-pap.zip` **junto a la carpeta del proyecto**
+(por ejemplo `C:\Proyectos\complementos-pap`) o déjalo en *Descargas*:
+el instalador del paso 3 lo busca en esos dos lugares.
 
 ## 1. Programas base
 
@@ -50,13 +57,13 @@ del paso 3 las busca solo si están junto al proyecto o en *Descargas*.
 2. **Google Chrome** — obligatorio: el WAF de la SBS rechaza navegadores
    headless y el Chromium que trae Playwright. Tiene que ser Chrome real.
 
-Python no hace falta instalarlo: el del paso 0 (`py_versions/3106`) es
+Python no hace falta instalarlo: el de `complementos-pap` (paso 0) es
 portable y se usa tal cual.
 
 ## 2. Descomprimir el proyecto en su lugar definitivo
 
-Extrae el zip y **renombra la carpeta a `pap`**, en la ruta donde va a
-vivir — por ejemplo `C:\Proyectos\pap`.
+Extrae `pap.zip` en la ruta donde va a vivir — por ejemplo
+`C:\Proyectos`, que deja el proyecto en `C:\Proyectos\pap`.
 
 Que sea una ruta **local y fija**, fuera de `Documentos`: en estas
 máquinas Windows redirige *Documentos* a OneDrive, y una carpeta que se
@@ -70,14 +77,18 @@ proyecto.
 ## 3. Crear el entorno de Python
 
 Doble clic en **`scripts\Instalar entorno.bat`**. Crea el `.venv` con el
-Python 3.10 portable e instala todo desde las carpetas del paso 0, sin
-tocar internet.
+Python 3.10 portable e instala todo desde `complementos-pap`, sin tocar
+internet.
 
-Si no encuentra alguna carpeta te lo dice; en ese caso pásale las rutas:
+Si no encuentra la carpeta te lo dice; en ese caso pásale la ruta de
+los wheels dos veces (sirve de base y de extra):
 
 ```
-scripts\"Instalar entorno.bat" C:\ruta\pypro_packs C:\ruta\dependencias-faltantes-py310
+scripts\"Instalar entorno.bat" C:\ruta\complementos-pap\wheels C:\ruta\complementos-pap\wheels
 ```
+
+Las carpetas sueltas de antes (`pypro_packs` y
+`dependencias-faltantes-py310`) siguen sirviendo si ya las tienes.
 
 Termina comprobando que todo importa. Las versiones son las de
 `requirements-oficina.txt`, alineadas con el wheelhouse (pandas 2.3.3,
@@ -92,8 +103,8 @@ carpeta venía con un `.venv` de otra máquina, bórralo antes: un entorno
 no se puede copiar, sigue apuntando al Python de donde nació.
 
 > `requirements.lock.txt` es **otra cosa**: describe la máquina de
-> desarrollo (Python 3.14, pandas 3.x). Esos wheels no existen en
-> `pypro_packs` y aquí no hay de dónde bajarlos.
+> desarrollo (Python 3.14, pandas 3.x). Esos wheels no están en
+> `complementos-pap` y aquí no hay de dónde bajarlos.
 
 ## 4. Configurar la conexión a la base (`.env`)
 
@@ -301,8 +312,8 @@ que aquí no hace falta).
 | `El scraper no esta habilitado en esta maquina` | Falta `SCRAPER_ENABLED=true` en el `.env` (paso 4). Reinicia el tablero después: la configuración se lee al arrancar. |
 | La extracción falla con "El WAF de la SBS bloqueo la peticion" | Haz el paso 7 con el operador delante. |
 | "Google Chrome no esta instalado" | Instala Chrome real (paso 1.2). |
-| `ModuleNotFoundError: multipart` o la API no arranca | Falta la descarga de `dependencias-faltantes-py310` (paso 0). Vuelve a correr el instalador con las dos carpetas. |
-| `Could not find a version that satisfies...` al instalar | La carpeta de `pypro_packs` está incompleta, o el Python no es 3.10 de 64 bits. |
+| `ModuleNotFoundError: multipart` o la API no arranca | El entorno se creó sin `complementos-pap`. Descomprímelo junto al proyecto (paso 0) y vuelve a correr el instalador. |
+| `Could not find a version that satisfies...` al instalar | La carpeta `complementos-pap\wheels` está incompleta (zip a medio descomprimir), o el Python no es 3.10 de 64 bits. |
 | `there is no unique or exclusion constraint matching the ON CONFLICT specification` | A la base le faltan restricciones que el código necesita, porque la creó una versión anterior. Doble clic en **`scripts\Verificar esquema.bat`**: compara tu base con el esquema del proyecto, dice exactamente qué falta y se ofrece a agregarlo. |
 | `-Estado` dice que ningún scheduler ha latido, o la tarea apunta a otra carpeta | El scheduler no corre, o corre desde una copia vieja del proyecto. Vuelve a correr `scripts\Programar scheduler.bat` desde la carpeta definitiva. |
 | En `job_runs` el trabajo `acquire_spp` termina en segundos con "The book already holds aaaa-mm-dd ... the SBS is not scraped" en el log | No es un error: la SBS publica t-2 días hábiles y ese día ya estaba cargado. Los reintentos de las 16:30 y 17:00 dicen lo mismo cuando el de las 16:00 acertó. |
@@ -316,14 +327,18 @@ que aquí no hace falta).
 
 La dinámica es de dos pasos, sin git en esta máquina:
 
-1. En la computadora donde se trabaja: subir los cambios a GitHub.
-2. Aquí: bajar otra vez el mismo zip
+1. En la computadora donde se trabaja: subir los cambios a GitHub y
+   volver a publicar `pap.zip` (`scripts/publish_install.sh`).
+2. Aquí: bajar otra vez `pap.zip` de
 
    ```
-   https://github.com/RicardoSachs/pap/archive/refs/heads/cambios_vc.zip
+   https://github.com/RicardoSachs/pap-instalacion/releases/latest
    ```
 
-   y descomprimirlo **encima** de la carpeta `pap`, aceptando reemplazar.
+   y descomprimirlo en la carpeta que **contiene** a `pap` (por ejemplo
+   `C:\Proyectos`), aceptando reemplazar: el zip trae la carpeta `pap`
+   y cae encima de la que hay. `complementos-pap.zip` no hace falta
+   bajarlo de nuevo.
    **Antes, cierra la ventana del tablero** si está abierta: el `.bat`
    no reemplaza un tablero que ya responde, y uvicorn no recarga el
    código de Python por sí solo.

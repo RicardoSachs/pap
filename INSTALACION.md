@@ -6,8 +6,8 @@ USB, sin git y sin acceso a PyPI.
 
 Al terminar tendrás el tablero abriéndose con doble clic, el libro de
 valor cuota completo desde 1993, el Tradebook listo para recibir
-operaciones y la extracción diaria automática a las 16:00 (con
-reintentos a las 16:30 y 17:00), a cargo del scheduler del proyecto.
+operaciones y la extracción diaria automática cada media hora entre
+las 15:00 y las 17:30, a cargo del scheduler del proyecto.
 
 Verificado el 2026-09-14 reproduciendo ese entorno completo (Python
 3.10.6 portable + los wheels de `pypro_packs`): los tests pasan, la
@@ -115,17 +115,26 @@ PG_PASSWORD=<la contraseña de PostgreSQL>
 DATA_DIR=C:\Proyectos\data
 MACHINE_ID=LAPTOP-NUEVA
 SCRAPER_ENABLED=true
+SCHEDULER_JOBS=acquire_spp
 ```
 
 Este es **el único archivo que tienes que escribir** en la máquina
-nueva. Las dos últimas líneas dicen qué puede hacer esta computadora:
-`SCRAPER_ENABLED=true` es lo que habilita la extracción de la SBS, y
-`MACHINE_ID` es solo el nombre con el que aparece en los registros.
+nueva. Las tres últimas líneas dicen qué hace esta computadora:
+`MACHINE_ID` es el nombre con el que aparece en los registros,
+`SCRAPER_ENABLED=true` dice que *puede* extraer de la SBS, y
+`SCHEDULER_JOBS=acquire_spp` le *asigna* la extracción diaria. Hacen
+falta las dos: la primera es la capacidad, la segunda el encargo.
 
 Si **esa** máquina tiene terminal Bloomberg, agrega también:
 
 ```
 BLOOMBERG_ENABLED=true
+```
+
+y asígnale los trabajos de Bloomberg en la misma línea de antes:
+
+```
+SCHEDULER_JOBS=acquire_spp,prices_bloomberg,dividends_bloomberg,dim_enrichment
 ```
 
 para los pipelines de precios del repositorio base. El tablero SPP no lo
@@ -219,13 +228,13 @@ recalcular.
 La extracción no es una tarea propia: es un trabajo (`acquire_spp`) del
 **scheduler** del proyecto, `scripts\scheduler.py`, el mismo proceso que
 en la oficina corre Bloomberg, la adquisición SBS y FMS. Qué trabajos
-corre cada máquina lo deciden las banderas de su `.env`
-(`SCRAPER_ENABLED=true` habilita el valor cuota); a qué hora, el archivo
-`config\schedules.yaml`: 16:00 con reintentos a las 16:30 y 17:00, de
-lunes a viernes. La SBS publica el valor cuota de **t-2 días hábiles**;
-cada intento mira primero si el libro ya lo tiene y, si es así, no abre
-Chrome. Si a las 17:00 la SBS aún no publicó, se queda así hasta el día
-siguiente.
+corre cada máquina lo dice `config\schedules.yaml`, que nombra las
+máquinas de la oficina, más lo que esta máquina declare en
+`SCHEDULER_JOBS` de su `.env` (paso 4). A qué hora, el mismo archivo:
+cada media hora de 15:00 a 17:30, de lunes a viernes. La SBS publica el
+valor cuota de **t-2 días hábiles**; cada intento mira primero si el
+libro ya lo tiene y, si es así, no abre Chrome. Si a las 17:30 la SBS
+aún no publicó, se queda así hasta el día siguiente.
 
 Doble clic en **`scripts\Programar scheduler.bat`**. Registra la tarea
 de Windows *pgetl scheduler*, que arranca el scheduler al iniciar sesión
@@ -239,13 +248,6 @@ quedaba en *Queued* sin volver a arrancar. Si una tarea registrada antes
 de este cambio aparece en ese estado, vuelve a correr el `.bat`: la
 re-registra con las condiciones correctas.
 
-Si esta máquina solo hace el valor cuota (no tiene chromedriver ni ve la
-carpeta de red de la adquisición SBS), agrega al `.env`:
-
-```
-AUTOMATED_SCRAPER_ENABLED=false
-```
-
 Y ahora lo importante, **la primera vez en esta máquina**:
 
 ```
@@ -255,7 +257,7 @@ Y ahora lo importante, **la primera vez en esta máquina**:
 Quédate mirando. Se abre Chrome; si el WAF de la SBS muestra una
 verificación, resuélvela a mano. Esa cookie queda guardada en el perfil
 y las corridas siguientes trabajan solas. Mientras no hagas esto, el
-trabajo de las 16:00 fallará contra el WAF.
+trabajo de la tarde fallará contra el WAF.
 
 Otros comandos del mismo archivo: `-Estado` (la tarea, la última señal
 de vida del scheduler y las últimas corridas) y `-Quitar`.
@@ -304,7 +306,8 @@ que aquí no hace falta).
 | `there is no unique or exclusion constraint matching the ON CONFLICT specification` | A la base le faltan restricciones que el código necesita, porque la creó una versión anterior. Doble clic en **`scripts\Verificar esquema.bat`**: compara tu base con el esquema del proyecto, dice exactamente qué falta y se ofrece a agregarlo. |
 | `-Estado` dice que ningún scheduler ha latido, o la tarea apunta a otra carpeta | El scheduler no corre, o corre desde una copia vieja del proyecto. Vuelve a correr `scripts\Programar scheduler.bat` desde la carpeta definitiva. |
 | En `job_runs` el trabajo `acquire_spp` termina en segundos con "The book already holds aaaa-mm-dd ... the SBS is not scraped" en el log | No es un error: la SBS publica t-2 días hábiles y ese día ya estaba cargado. Los reintentos de las 16:30 y 17:00 dicen lo mismo cuando el de las 16:00 acertó. |
-| A las 08:30 suena un pitido y `job_runs` registra `acquire_sbs` con error | Esta máquina no hace la adquisición SBS del extranet: pon `AUTOMATED_SCRAPER_ENABLED=false` en el `.env` y reinicia el scheduler. |
+| `-Estado` lista el scheduler pero no aparece `acquire_spp` | A esta máquina nadie le asignó la extracción: falta `SCHEDULER_JOBS=acquire_spp` en el `.env` (paso 4). Agrégalo y vuelve a correr `scripts\Programar scheduler.bat`. |
+| El scheduler se cierra al arrancar con "is assigned to this machine ... but scraper_enabled is false here" | `SCHEDULER_JOBS` le asigna un trabajo para el que no tiene la capacidad: falta `SCRAPER_ENABLED=true` (o `BLOOMBERG_ENABLED=true` para los de Bloomberg). |
 | Al registrar un valor: `No series registered for ...` | La base es nueva o se actualizó sin correr **`scripts\Crear base.bat`**, que registra las series del SPP. Córrelo y reinicia el tablero. |
 | La página se ve vieja tras actualizar el proyecto | Ctrl+F5 una vez. (La API ya pide revalidar el HTML; solo pasa si el navegador guardó algo de antes de esta versión.) |
 | Tras actualizar, el tablero sigue con el comportamiento viejo o da 404 en alguna acción | El tablero que estaba abierto sigue corriendo el código anterior: `Tablero SPP.bat` no reemplaza uno que ya responde. Cierra su ventana y vuelve a lanzarlo. |

@@ -392,9 +392,10 @@ export default function PricesPage() {
   const handleLegendDoubleClick = (e) => { const src = series[e?.curveNumber]?.source; if (src) isolateSource(src); return false; };
 
   // Zoom buttons drive the controlled x-axis range (survives re-renders).
-  const zoomPts = (series.find((s) => s.source === 'bloomberg') || series[0])?.points || [];
-  const fullLo = zoomPts[0]?.date;
-  const fullHi = zoomPts[zoomPts.length - 1]?.date;
+  // Bounds span EVERY source (each series arrives date-sorted), so a short Bloomberg
+  // series cannot clamp the view away from a longer SBS history.
+  const fullLo = series.map((s) => s.points[0]?.date).filter(Boolean).sort()[0];
+  const fullHi = series.map((s) => s.points[s.points.length - 1]?.date).filter(Boolean).sort().pop();
   const zoom = (factor) => {
     if (!fullLo || !fullHi) return;
     const fLo = Date.parse(fullLo); const fHi = Date.parse(fullHi);
@@ -628,21 +629,22 @@ export default function PricesPage() {
 
   // Returns table — single-period (daily) returns vs the previous date, in chronological
   // (oldest -> newest) order; this is the "unsorted" order the Date sort can restore. Works
-  // with one source or both: the date spine comes from Bloomberg when present, else SBS.
+  // with one source or both: the date spine is the UNION of both sources' dates, so the
+  // source with the longer history is never cut to the shorter one's first date.
+  // ponytail: a return is vs the previous spine date, so the day after a date only one
+  // source priced shows no return for the other; per-source previous date if that matters.
   const cmpRows = useMemo(() => {
     if (availableSources.length === 0) return [];
-    const baseSeries = availableSources.includes('bloomberg') ? bbgSeries : sbsSeries;
     const bMap = bbgSeries ? new Map(bbgSeries.points.map((p) => [p.date, p.price])) : null;
     const sMap = sbsSeries ? new Map(sbsSeries.points.map((p) => [p.date, p.price])) : null;
-    const pts = baseSeries.points;
-    return pts.map((p, i) => {
-      const prev = i > 0 ? pts[i - 1] : null;
-      const date = p.date;
+    const spine = [...new Set([...(bbgSeries?.points || []), ...(sbsSeries?.points || [])].map((p) => p.date))].sort();
+    return spine.map((date, i) => {
+      const prevDate = i > 0 ? spine[i - 1] : null;
       const bPrice = bMap ? (bMap.get(date) ?? null) : null;
-      const prevB = (bMap && prev) ? (bMap.get(prev.date) ?? null) : null;
+      const prevB = (bMap && prevDate) ? (bMap.get(prevDate) ?? null) : null;
       const bRet = (bPrice != null && prevB != null && prevB) ? (bPrice - prevB) / prevB : null;
       const sPrice = sMap ? (sMap.get(date) ?? null) : null;
-      const prevS = (sMap && prev) ? (sMap.get(prev.date) ?? null) : null;
+      const prevS = (sMap && prevDate) ? (sMap.get(prevDate) ?? null) : null;
       const sRet = (sPrice != null && prevS != null && prevS) ? (sPrice - prevS) / prevS : null;
       const diff = (bRet != null && sRet != null) ? bRet - sRet : null;
       return { date, bPrice, bRet, sPrice, sRet, diff };

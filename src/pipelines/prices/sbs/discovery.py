@@ -169,13 +169,22 @@ def _register_securities(
     # That is what keeps primary-code promotion chronological instead of
     # processing-order-dependent.
     cols = ["codigo_sbs", "isin", "tipo_instrumento", "emisor", "moneda"]
-    if "date" in raw_df.columns:
-        cols.append("date")
+    cols += [c for c in ("date", "first_date") if c in raw_df.columns]
     instruments = (
         raw_df[cols]
         .drop_duplicates(subset=["codigo_sbs"])
         .dropna(subset=["codigo_sbs"])
     )
+
+    # Span mode only (the backfill frame carries first_date + date per
+    # code): the window each code was priced in, so the coexistence test
+    # compares DATES instead of mere presence in a multi-year span.
+    code_windows: dict[str, tuple[date, date]] = {}
+    if "first_date" in instruments.columns and "date" in instruments.columns:
+        for _, r in instruments.iterrows():
+            first, last = _as_date(r["first_date"]), _as_date(r["date"])
+            if first and last:
+                code_windows[str(r["codigo_sbs"]).strip()] = (first, last)
 
     new_instruments = instruments[
         ~instruments["codigo_sbs"].astype(str).isin(existing)
@@ -261,7 +270,7 @@ def _register_securities(
             for _, row in normal_rows.iterrows():
                 registered += _register_normal_instrument(
                     conn, row, fields, run_date, domain, source, frequency,
-                    file_codes,
+                    file_codes, code_windows,
                 )
 
     # Pass 2: X-ISINs (always separate entities, after Pass 1)
@@ -293,6 +302,7 @@ def _register_normal_instrument(
     source: str,
     frequency: str,
     file_codes: frozenset[str] = frozenset(),
+    code_windows: dict[str, tuple[date, date]] | None = None,
 ) -> int:
     """
     Registers a normal ISIN instrument.
@@ -307,6 +317,12 @@ def _register_normal_instrument(
     any code of the matched entity is alive in the same file
     (file_codes), the new code is a separate instrument and gets its
     own entity. Linking it would blend two price series into one.
+
+    In span mode (the set-based backfill) "the same file" is years of
+    files, where an old code and its successor both appear. There
+    code_windows gives each code's (first, last) priced date and two
+    codes coexist only if those windows overlap by more than
+    RECODE_OVERLAP_DAYS; sequential codes are a re-code.
     """
     codigo_sbs       = str(row["codigo_sbs"]).strip()
     isin             = _clean(row.get("isin"))
@@ -326,6 +342,11 @@ def _register_normal_instrument(
 
     if entity_id is not None and file_codes:
         coexisting = _entity_sbs_codes(conn, entity_id) & file_codes - {codigo_sbs}
+        if code_windows:
+            coexisting = {
+                c for c in coexisting
+                if _windows_overlap(code_windows.get(codigo_sbs), code_windows.get(c))
+            }
         if coexisting:
             logger.info(
                 f"SBS {codigo_sbs}: ISIN {isin} is owned by entity_id={entity_id} "
@@ -683,6 +704,32 @@ def _entity_sbs_codes(conn, entity_id: int) -> set[str]:
         (entity_id,),
     )
     return {r["id_value"] for r in cur.fetchall()}
+
+
+# Days two codes of one ISIN may both be priced and still count as a
+# re-code (SBS publishing old and new side by side during a transition).
+RECODE_OVERLAP_DAYS = 7
+
+
+def _windows_overlap(a, b) -> bool:
+    """
+    True if two (first, last) priced-date windows overlap by more than
+    RECODE_OVERLAP_DAYS. An unknown window counts as overlapping: without
+    dates, presence in the same span is all there is to go on.
+    """
+    # ponytail: windows, not shared priced days - a code that goes quiet
+    # for years and returns reads as overlapping whatever traded in the
+    # gap. Count common staged dates if that ever misfires.
+    if not a or not b:
+        return True
+    return (min(a[1], b[1]) - max(a[0], b[0])).days + 1 > RECODE_OVERLAP_DAYS
+
+
+def _as_date(val) -> Optional[date]:
+    """Plain date from a date / datetime / Timestamp cell; None if missing."""
+    if isinstance(val, datetime):
+        return val.date()
+    return val if isinstance(val, date) else None
 
 
 def _is_x_isin(val) -> bool:

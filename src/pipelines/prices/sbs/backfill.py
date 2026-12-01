@@ -382,10 +382,16 @@ def _register_from_stg(spec: BackfillSpec, start: date, end: date) -> int:
     and hands it to the existing discover_and_register() - identity
     creation stays in the one place that owns it. run_date=start so
     default_start_date covers the whole backfilled span.
+
+    Each instrument's row is its LATEST in the span (`date`) plus the
+    first date it appeared (`first_date`): discovery needs both ends to
+    tell a re-code (sequential codes) from a second listing (codes
+    priced side by side) across a multi-year span.
     """
     key_idents = sql.SQL(", ").join(map(sql.Identifier, spec.key_columns))
     query = sql.SQL(
-        "SELECT DISTINCT ON ({keys}) * FROM {stg} "
+        "SELECT DISTINCT ON ({keys}) *, "
+        "MIN(date) OVER (PARTITION BY {keys}) AS first_date FROM {stg} "
         "WHERE date BETWEEN %s AND %s ORDER BY {keys}, date DESC, loaded_at DESC"
     ).format(keys=key_idents, stg=sql.Identifier(spec.stg_table))
 

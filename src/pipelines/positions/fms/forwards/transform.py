@@ -43,6 +43,11 @@ STAGING_COLUMN_MAP = {
     "MonedaVenta":                  "moneda_venta",
 }
 
+_CURRENCY_COLUMNS = [
+    "codigo_iso_moneda_nocional", "codigo_iso_moneda_contraparte",
+    "moneda_compra", "moneda_venta",
+]
+
 # Everything not in STAGING_COLUMN_MAP goes into raw_payload JSONB.
 # Enumerated explicitly to fail loudly if FMS adds columns we don't know about.
 TIER_2_COLUMNS = [
@@ -90,6 +95,11 @@ def transform_for_staging(raw_df: pd.DataFrame, batch_id: str) -> pd.DataFrame:
         stg_col: raw_df[fms_col]
         for fms_col, stg_col in STAGING_COLUMN_MAP.items()
     })
+
+    # FMS.ForwardPrecio pads the ISO codes to 4 chars ('USD '); every other
+    # positions feed carries a clean 3-letter code, so trim at the boundary.
+    for col in _CURRENCY_COLUMNS:
+        stg[col] = stg[col].str.strip()
 
     stg["batch_id"] = batch_id
     stg["date"] = stg["id_secuencial_fecha_proceso"].map(_yyyymmdd_to_date)

@@ -81,6 +81,24 @@ def test_delete_removes_the_benchmark_and_everything_on_it(conn):
     assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity WHERE entity_id = %s", fund) == 1
 
 
+def test_delete_refuses_a_benchmark_another_one_holds(conn):
+    held = definitions.ensure_benchmark(conn, "TEST_HELD", "Held")
+    holder = definitions.ensure_benchmark(conn, "TEST_HOLDER", "Holder")
+    definitions.add_version(
+        conn, holder["portfolio_id"], effective_from=dt.date(2026, 1, 2),
+        method="buy_and_hold", change_type="initial", reason="test",
+        constituents=[{"label": "x", "series_id": held["series_id"], "weight": 100}])
+
+    with pytest.raises(removal.BenchmarkInUse, match="Holder"):
+        removal.delete_benchmark(conn, held["portfolio_id"])
+    assert definitions.benchmark_by_procode(conn, "TEST_HELD") is not None
+
+    # The holder goes first, then the held one can.
+    removal.delete_benchmark(conn, holder["portfolio_id"])
+    removal.delete_benchmark(conn, held["portfolio_id"])
+    assert definitions.benchmark_by_procode(conn, "TEST_HELD") is None
+
+
 def test_delete_refuses_an_unknown_benchmark(conn):
     with pytest.raises(LookupError):
         removal.delete_benchmark(conn, 999_999)

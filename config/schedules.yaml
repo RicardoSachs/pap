@@ -31,6 +31,9 @@
 #   09:30        acquire_sbs       America/New_York (08:30 Lima during US
 #                                  daylight time) — browser scrape of prev
 #                                  reporting day
+#                                  (the vectors ingest_sbs loads, plus the
+#                                  derivatives file: stored only, optional,
+#                                  never waited for)
 #   09:00-11:45  ingest_sbs        every 15 min; runs once the SBS files
 #                                  are on the network share
 #   10:00-15:30  positions_fms     every 30 min; runs once every fund has

@@ -2,6 +2,17 @@
 # ---------------------------------------------------------------
 # SBS website scraper (Selenium): downloads the SBS 'vector de precios' and
 # related xls files into the raw data tree, keyed by reporting date.
+#
+# Two kinds of file, told apart by the entry's 'mode':
+#   (none)  a report page with a search and an xls export (url_download).
+#   'form'  the portal's download page: one form, a file-type select and a
+#           date select per type, a button. The browser saves the file
+#           under the portal's own name. 'derivados' is the one so far.
+#
+# An entry with 'optional': True is downloaded like the rest but nothing
+# waits for it: all_files_present() - the gate of ingest_sbs - ignores it
+# unless asked, and a failed download of it does not fail the day.
+# Nothing ingests 'derivados': the file only lands in its folder.
 
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -81,6 +92,18 @@ SBS_FILES = {
         'fecha_dropdown_name':'criteriosRepDivDto.campo4',
         'fecha_minima':'24/09/2012',
         'ningun_resultado_enabled': True
+    },
+    # The house's own FX forwards as the SBS values them, per fund and
+    # currency pair (sheet FORWARDS). Raw file only, no pipeline reads it.
+    'derivados': {
+        'folder':'derivados',
+        'mode': 'form',
+        'ext': '.xlsx',
+        'optional': True,
+        'url_landing':'descargas/IrDescargarArchivo.arb?propositoPagina=limpiar&codigoAplicacion=132&codigoOpcion=5&nombreBean=descargasBean',
+        'tipo_archivo': '3',                 # value of the tipArc select
+        'fecha_dropdown_name':'selFec3',     # the date select of that type
+        'ningun_resultado_enabled': False
     }
 }
 
@@ -358,9 +381,10 @@ def acquire_range(
 
     return {'succeeded': succeeded, 'failed': failed, 'skipped': skipped}
 
-def find_latest_file(folder_name: str, run_date: date, raw_dir: Optional[Path] = None) -> Optional[Path]:
+def find_latest_file(folder_name: str, run_date: date, raw_dir: Optional[Path] = None,
+                     ext: str = '.xls') -> Optional[Path]:
     """
-    Finds the .xls file for exactly run_date in
+    Finds the file (.xls unless `ext` says otherwise) for exactly run_date in
     data/raw/sbs/vector_precios/{folder_name}/ (files are named
     yyyymmdd[postfix].xls by the scraper). Returns None if absent.
 
@@ -377,7 +401,7 @@ def find_latest_file(folder_name: str, run_date: date, raw_dir: Optional[Path] =
         logger.warning(f'SBS raw dir does not exist: {search_dir}')
         return None
 
-    target = next(iter(sorted(search_dir.glob(run_date.strftime('%Y%m%d') + '*.xls'))), None)
+    target = next(iter(sorted(search_dir.glob(run_date.strftime('%Y%m%d') + '*' + ext))), None)
     if target is None:
         logger.warning(f'No SBS file for {run_date} in {search_dir}')
     else:
@@ -569,7 +593,7 @@ def _download_day(
 
     for file_name, file_cfg in files_to_download.items():
         
-        output_path = donwload_dir / file_cfg['folder'] / (run_date.strftime("%Y%m%d") + file_cfg.get('postfix','') + '.xls')
+        output_path = donwload_dir / file_cfg['folder'] / _file_name(run_date, file_cfg)
         
         if not force and output_path.exists():
             results[file_name] = "skipped"
@@ -578,18 +602,23 @@ def _download_day(
 
         success = False
         for attempt in range(1, max_retries + 1):
-            success = _download_file(
-                driver,
-                fecha_str=run_date.strftime('%d/%m/%Y'),
-                file_key=file_name,
-                file_postfix=file_cfg.get('postfix',''),
-                download_dir=donwload_dir,
-                nombre_folder=file_cfg['folder'],
-                ningun_resultado=file_cfg['ningun_resultado_enabled'],
-                dropdown_name=file_cfg['fecha_dropdown_name'],
-                download_url=file_cfg['url_download'],
-                landing_url=file_cfg['url_landing']
-            )
+            if file_cfg.get('mode') == 'form':
+                success = _download_form_file(
+                    driver, run_date=run_date, file_cfg=file_cfg,
+                    download_dir=donwload_dir, output_path=output_path)
+            else:
+                success = _download_file(
+                    driver,
+                    fecha_str=run_date.strftime('%d/%m/%Y'),
+                    file_key=file_name,
+                    file_postfix=file_cfg.get('postfix',''),
+                    download_dir=donwload_dir,
+                    nombre_folder=file_cfg['folder'],
+                    ningun_resultado=file_cfg['ningun_resultado_enabled'],
+                    dropdown_name=file_cfg['fecha_dropdown_name'],
+                    download_url=file_cfg['url_download'],
+                    landing_url=file_cfg['url_landing']
+                )
             if success:
                 break
             if attempt < max_retries:
@@ -608,6 +637,97 @@ def _download_day(
         results[file_name] = "ok" if success else "failed"
 
     return results
+
+# Sets the file type and the date on the portal's download form. The date
+# select lists only the last few reporting days, but the server answers
+# for earlier ones: a date that is not listed is added as an option.
+# Selects are found by name or id; nothing is read back from the page.
+_FORM_SET_JS = """
+const find = (n) => [...document.querySelectorAll('select')].find(x => (x.name || x.id) === n);
+const tipo = find(arguments[0]), fecha = find(arguments[2]);
+if (!tipo || !fecha) return 'missing';
+tipo.value = arguments[1];
+tipo.dispatchEvent(new Event('change', {bubbles: true}));
+const want = arguments[3];
+const listed = [...fecha.options].find(o => o.value === want || o.text.trim() === want);
+if (listed) { fecha.value = listed.value; }
+else { fecha.add(new Option(want, want)); fecha.value = want; }
+fecha.dispatchEvent(new Event('change', {bubbles: true}));
+return listed ? 'listed' : 'added';
+"""
+
+
+def _names_date(file_name: str, run_date: date) -> bool:
+    """True when a name the portal chose (Derivados_PR00_DDMMYYYY.xlsx)
+    carries run_date. The form answers with a file whatever it was asked;
+    a file of another day saved under run_date would be the stale-file
+    mistake find_latest_file guards against."""
+    return run_date.strftime('%d%m%Y') in Path(file_name).stem
+
+
+def _download_form_file(
+    driver: webdriver.Chrome,
+    run_date: date,
+    file_cfg: dict,
+    download_dir: Path,
+    output_path: Path,
+    timeout: float = 30.0,
+) -> bool:
+    """
+    Downloads one file of the portal's download page (mode 'form') and
+    moves it to output_path. Returns True on success. The file must be
+    new in download_dir, carry run_date in its name, have the expected
+    extension and be a real workbook (not an error page saved as one).
+    """
+    fecha_str = run_date.strftime('%d/%m/%Y')
+    ext = file_cfg.get('ext', '.xls')
+    downloaded = None
+    try:
+        logger.info(f"Downloading {file_cfg['folder']}/{output_path.name}")
+        # r = cache buster, any number.
+        driver.get(f"{SBS_BASE_URL}{file_cfg['url_landing']}&r={int(time.time() * 1000)}")
+        wait_and_click(driver, By.CSS_SELECTOR, 'select[name="tipArc"], select#tipArc')
+        outcome = driver.execute_script(
+            _FORM_SET_JS, 'tipArc', file_cfg['tipo_archivo'],
+            file_cfg['fecha_dropdown_name'], fecha_str)
+        if outcome == 'missing':
+            raise RuntimeError('download form not found (page changed or session lost)')
+        if outcome == 'added':
+            logger.info(f"{file_cfg['folder']}: {fecha_str} is not in the portal's list, asking for it anyway.")
+
+        prev_files = snapshot_files(download_dir)
+        driver.find_element(By.CSS_SELECTOR, '[name="btnDescargar"], #btnDescargar').click()
+        downloaded = wait_for_new_download(download_dir, prev_files, timeout)
+
+        if downloaded.suffix.lower() != ext:
+            raise TypeError(f'unexpected file {downloaded.name}')
+        if not _names_date(downloaded.name, run_date):
+            raise ValueError(f'the portal answered with {downloaded.name}, not {fecha_str}')
+        with open(downloaded, 'rb') as fh:
+            if fh.read(2) != b'PK':
+                raise TypeError(f'{downloaded.name} is not a workbook')
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(downloaded, output_path)
+        downloaded = None
+        logger.info(f"{file_cfg['folder']}: saved to {output_path}")
+        return True
+
+    except Exception as e:
+        logger.error(f"{file_cfg['folder']}: download failed - {e}")
+        try:
+            driver.switch_to.alert.dismiss()     # a "no file for that date" alert, if any
+        except Exception:
+            pass
+        return False
+
+    finally:
+        if downloaded is not None:
+            silent_remove(downloaded)
+        for file in os.listdir(download_dir):
+            if file.endswith('.crdownload'):
+                silent_remove(download_dir / file)
+
 
 def _close_sbs_portal(driver) -> None:
     driver.get('https://extranet.sbs.gob.pe/vectorprecios/salir.do')
@@ -848,7 +968,7 @@ def _diff_against_raw(
     for d in eligible_dates:
         date_prefix = d.strftime('%Y%m%d')
         all_present = all(
-            (download_dir / f['folder'] / (date_prefix + f.get('postfix','') + '.xls')).exists()
+            (download_dir / f['folder'] / _file_name(d, f)).exists()
             for f in files_to_download.values()
         )
         if not all_present:
@@ -859,22 +979,40 @@ def all_files_present(
     run_date: date,
     file_types: Optional[list[str]] = None,
     raw_dir: Optional[Path] = None,
-    sbs_files: Optional[list[dict]] = None
+    sbs_files: Optional[list[dict]] = None,
+    include_optional: bool = False
 ) -> bool:
     """
     Returns True if all expected SBS files are already present
     in data/raw/ for run_date.
     Used as pre-acquisition check to skip unnecessary browser
-    sessions when file were already downloaded.
-    
+    sessions when file were already downloaded, and as the gate of
+    ingest_sbs.
+
+    Optional files (entry flag 'optional') do not count unless
+    include_optional is set: the ingestion never waits for a file no
+    pipeline reads. The acquisition asks with include_optional=True, so
+    a day that lacks only an optional file still opens the browser.
     """
     files_to_check = _resolve_file_types(file_types, sbs_files)
     date_prefix = run_date.strftime('%Y%m%d')
     return all(
-        (path := find_latest_file(f['folder'], run_date, raw_dir)) is not None
+        (path := find_latest_file(f['folder'], run_date, raw_dir, f.get('ext', '.xls'))) is not None
         and path.stem[:8] == date_prefix
         for f in files_to_check.values()
+        if include_optional or not f.get('optional')
     )
+
+
+def optional_file_types(sbs_files: Optional[dict] = None) -> set[str]:
+    """Names of the file types flagged optional."""
+    registry = sbs_files if sbs_files is not None else SBS_FILES
+    return {name for name, f in registry.items() if f.get('optional')}
+
+
+def _file_name(run_date: date, file_cfg: dict) -> str:
+    """yyyymmdd[postfix].ext - the name a file takes in its folder."""
+    return run_date.strftime('%Y%m%d') + file_cfg.get('postfix', '') + file_cfg.get('ext', '.xls')
 
 def _resolve_raw_dir(raw_dir: Optional[Path] = None) -> Path:
     """

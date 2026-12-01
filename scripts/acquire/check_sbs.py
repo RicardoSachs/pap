@@ -77,9 +77,12 @@ def main() -> None:
 
     all_present = True
     for file_name, file_cfg in files_to_check.items():
-        path = find_latest_file(file_cfg['folder'], run_date)
+        path = find_latest_file(file_cfg['folder'], run_date, ext=file_cfg.get('ext', '.xls'))
 
-        if path is None or path.stem[:8] != date_prefix:
+        if (path is None or path.stem[:8] != date_prefix) and file_cfg.get('optional'):
+            # Stored only, read by no pipeline: its absence fails nothing.
+            logger.info(f"{file_name}: not downloaded (optional).")
+        elif path is None or path.stem[:8] != date_prefix:
             logger.warning(
                 f"{file_name}: today's file not found. "
                 f'Expected in data/raw/sbs/vector_precios/'

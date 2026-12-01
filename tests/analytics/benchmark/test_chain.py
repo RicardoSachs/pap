@@ -318,3 +318,27 @@ def test_future_factors_do_not_change_earlier_rows():
     after = chain([{"from": D1, "constituents": [_cf("A", 1.0, A, {D3: 0.5, D4: 0.98})]}])
     for b, a in zip(before[:3], after[:3]):
         assert (b["level"], b["holdings"][0]["units"]) == (a["level"], a["holdings"][0]["units"])
+
+
+# ---- conversion: multiply, divide, ratio ------------------------------------
+
+def test_conversion_multiplies_or_divides_and_forward_fills():
+    from src.pipelines.analytics.benchmark.materialize import _convert
+    d = [dt.date(2026, 1, n) for n in (5, 6, 7, 8)]
+    px = {d[1]: 10.0, d[2]: 20.0, d[3]: 30.0}
+    fx = {d[0]: 4.0, d[2]: 5.0}
+    # The quote of the 5th serves the 6th; the 8th has none of its own.
+    assert _convert(px, fx) == {d[1]: 40.0, d[2]: 100.0, d[3]: 150.0}
+    assert _convert(px, fx, divide=True) == {d[1]: 2.5, d[2]: 4.0, d[3]: 6.0}
+    # A ratio of two series is one after the other: px * a / b.
+    a, b = {d[0]: 6.0}, {d[0]: 3.0}
+    assert _convert(_convert(px, a), b, divide=True) == {d[1]: 20.0, d[2]: 40.0, d[3]: 60.0}
+
+
+def test_conversion_drops_dates_it_cannot_convert():
+    from src.pipelines.analytics.benchmark.materialize import _convert
+    d = [dt.date(2026, 1, n) for n in (5, 6, 7)]
+    px = {d[0]: 10.0, d[1]: 20.0, d[2]: 30.0}
+    # Nothing before the first quote; a zero divisor converts nothing.
+    assert _convert(px, {d[1]: 2.0}) == {d[1]: 40.0, d[2]: 60.0}
+    assert _convert(px, {d[0]: 0.0, d[2]: 3.0}, divide=True) == {d[2]: 10.0}

@@ -350,7 +350,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
       </div>
 
       {/* ===== b · the versioned definition ===== */}
-      <div className="spp-two-up">
+      <div className="spp-two-up bm-editor-split">
         <div className="panel">
           <div className="panel-title">New version of "{current?.display_name || '—'}"</div>
           <p className="page-sub">The basket is <b>append-only</b>: changing weights or constituents

@@ -69,6 +69,12 @@
 .bm-split .spp-report td:first-child { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .bm-split { grid-template-columns: 1fr; } }
 
+/* Benchmarks · Registry: the editor (form, search results, basket) takes
+   two thirds, the computed series and version history one. */
+@media (min-width: 1101px) {
+  .bm-editor-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+}
+
 /* Benchmarks · Panel: the return windows. One fixed grid, the name column
    set and every window an equal share; under the minimum width the wrapper
    scrolls instead of clipping digits (the SPP windows table's rule). */

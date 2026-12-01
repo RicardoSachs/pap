@@ -85,6 +85,7 @@
 .bm-windows tr.bm-row-fund td { font-weight: 700; }
 .bm-windows tr.bm-row-benchmark td.bm-name { font-style: italic; color: var(--text-secondary); }
 .bm-windows tr.bm-row-excess td { border-top: 2px solid var(--s4); font-weight: 600; }
+.bm-windows tr.bm-row-te td { border-top: 2px solid var(--s4); }
 .bm-windows th.bm-unit-break, .bm-windows td.bm-unit-break {
   border-left: 3px solid var(--text-secondary);
 }

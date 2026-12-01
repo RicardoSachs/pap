@@ -344,6 +344,10 @@ export default function BenchmarksPanelPage() {
                     // The excess in whole basis points, as the relative
                     // table of the SPP tablero.
                     const digits = r.kind === 'excess' ? 0 : 1;
+                    // The risk rows carry their own unit: a tracking error
+                    // is a percent in every column, an information ratio a
+                    // plain number.
+                    const risky = r.kind === 'te' || r.kind === 'ir';
                     return (
                       <tr key={r.kind} className={`bm-row-${r.kind}`}>
                         <td className="bm-name"
@@ -351,10 +355,12 @@ export default function BenchmarksPanelPage() {
                           {r.label}</td>
                         {winCols.map((c) => {
                           const v = r.values[c[0]];
-                          const cls = v == null ? 'num dim' : `num ${sign(shownValue(v, c[2], digits))}`;
+                          const tone = r.kind === 'te' ? '' : sign(risky ? +v?.toFixed(2) : shownValue(v, c[2], digits));
+                          const cls = v == null ? 'num dim' : `num ${tone}`;
+                          const text = r.kind === 'te' ? fmtPct(v) : r.kind === 'ir' ? fmtRatio(v)
+                            : fmtReturn(v, c[2], 'valor_cuota', digits);
                           return (
-                            <td key={c[0]} className={cls + (unitBreak.has(c[0]) ? ' bm-unit-break' : '')}>
-                              {fmtReturn(v, c[2], 'valor_cuota', digits)}</td>
+                            <td key={c[0]} className={cls + (unitBreak.has(c[0]) ? ' bm-unit-break' : '')}>{text}</td>
                           );
                         })}
                       </tr>
@@ -367,7 +373,7 @@ export default function BenchmarksPanelPage() {
               percent. Trailing windows count back from the control date; 3Y, 5Y and 10Y are annualized.
               FY is the fiscal year, 31/10 to 31/10. The daily columns are that day's move, not cumulative.
               {win.rows.length > 1
-                ? ' The control date and the bases are the unit value book\'s closes; the index is read at its last level on or before each one.'
+                ? ' Tracking error (annualized, in percent in every column) and information ratio are the fund against the index over each window from 3M on, from daily returns. The control date and the bases are the unit value book\'s closes; the index is read at its last level on or before each one.'
                 : ' The dates are the index\'s own: it is not assigned to a fund.'}</p>
           </>
         ) : !selected

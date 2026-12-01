@@ -363,6 +363,9 @@ def benchmark_table(procode: str, limit: int | None) -> dict | None:
 # unassigned one on its own dates.
 
 MIN_RISK_OBSERVATIONS = 20
+# The windows long enough to carry a tracking error: from three months on.
+# A daily or a monthly column has too few returns to say anything.
+RISK_WINDOW_KEYS = ("m3", "m6", "ytd", "fy", "m12", "a3", "a5", "a10")
 
 
 def _own_dates(conn, series_id: int) -> list:
@@ -408,9 +411,35 @@ def windows(procode: str) -> dict | None:
                         "values": {k: fund_r.get(k) for k in keys}})
         rows.append({"label": "Excess", "kind": "excess",
                      "values": spp._excess(fund_r, own, keys)})
+        rows += _risk_rows(procode, [s for s in reg if s["col"] == house_col], ref, keys)
     return {"procode": procode, "control": str(ref["t"]),
             "dates": {k: (str(x) if x else None) for k, x in ref.items()},
             "columns": spp.return_columns(ref, with_level=False), "rows": rows}
+
+
+def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list) -> list[dict]:
+    """
+    The tracking error and information ratio rows of the windows table:
+    the fund against the index over each window of RISK_WINDOW_KEYS, from
+    the window's base close to the control date. Both series are read
+    once, from the oldest base on.
+    """
+    # YTD is based on the close ref calls "year"; the rest share their key.
+    base_of = {k: ref.get("year" if k == "ytd" else k) for k in RISK_WINDOW_KEYS}
+    bases = {k: d for k, d in base_of.items() if d is not None}
+    te = {k: None for k in keys}
+    ir = {k: None for k in keys}
+    if bases:
+        first, last = min(bases.values()), ref["t"]
+        df = levels(procode, first, last)
+        own = pd.Series(df["level"].to_numpy(dtype=float), index=list(df["date"]))
+        prices = spp._prices(fund_series, first, last)
+        fund = pd.Series(prices["price"].astype(float).to_numpy(), index=list(prices["date"]))
+        for k, base in bases.items():
+            m = risk_metrics(own[own.index >= base], fund[fund.index >= base])
+            te[k], ir[k] = m["tracking_error"], m["information_ratio"]
+    return [{"label": "Tracking error", "kind": "te", "unit": "pct", "values": te},
+            {"label": "Information ratio", "kind": "ir", "unit": "ratio", "values": ir}]
 
 
 def risk_metrics(bench: pd.Series, fund: pd.Series | None = None) -> dict:

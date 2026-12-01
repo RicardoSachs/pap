@@ -62,3 +62,29 @@ def test_a_window_too_short_gives_no_figure_rather_than_a_noisy_one():
     out = risk_metrics(_levels(r), _levels(r))
     assert out["volatility"] is None and out["tracking_error"] is None
     assert out["observations"] == MIN_RISK_OBSERVATIONS - 1
+
+
+def test_the_windows_table_carries_tracking_error_from_three_months_on(monkeypatch):
+    from web.api.services import benchmarks as svc
+
+    rng = np.random.default_rng(3)
+    r_b = rng.normal(0.0, 0.01, 400)
+    bench = _levels(r_b, dt.date(2025, 10, 1))
+    fund = _levels(r_b + rng.normal(0.0, 0.002, 400), dt.date(2025, 10, 1))
+    days = list(bench.index)
+    monkeypatch.setattr(svc, "levels", lambda procode, a=None, b=None: pd.DataFrame(
+        {"date": [d for d in days if a <= d <= b], "level": [bench[d] for d in days if a <= d <= b]}))
+    monkeypatch.setattr(svc.spp, "_prices", lambda series, a=None, b=None: pd.DataFrame(
+        {"series_id": 1, "date": [d for d in days if a <= d <= b],
+         "price": [fund[d] for d in days if a <= d <= b]}))
+    t = days[-1]
+    ref = {"t": t, "year": dt.date(2025, 12, 31), "m3": t - dt.timedelta(days=91),
+           "fy": t - dt.timedelta(days=5), "m12": None}
+    keys = ["d0", "mtd", "m3", "ytd", "fy", "m12"]
+    te, ir = svc._risk_rows("X", [{"series_id": 1}], ref, keys)
+    assert te["kind"] == "te" and ir["kind"] == "ir"
+    # YTD reads its base from the year's last close; short or missing windows stay empty.
+    assert te["values"]["ytd"] > 0 and te["values"]["m3"] > 0
+    assert ir["values"]["ytd"] is not None
+    assert te["values"]["fy"] is None and te["values"]["m12"] is None
+    assert te["values"]["d0"] is None and te["values"]["mtd"] is None

@@ -49,11 +49,12 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
             FROM benchmark_constituent c
             JOIN dim_benchmark_version v ON v.version_id = c.version_id
             JOIN dim_portfolio p ON p.portfolio_id = v.portfolio_id
-            WHERE (c.series_id = %s OR c.fx_series_id = %s)
+            WHERE (c.series_id = %s OR c.fx_series_id = %s
+                   OR c.fx_divisor_series_id = %s)
               AND v.portfolio_id <> %s
             ORDER BY p.procode
             """,
-            (sid, sid, pid))
+            (sid, sid, sid, pid))
         holders = cur.fetchall()
         if holders:
             names = ", ".join(h["display_name"] or h["procode"] for h in holders)

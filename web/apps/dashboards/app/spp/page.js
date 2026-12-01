@@ -396,12 +396,12 @@ export default function SppPanelPage() {
   const ddLabels = [
     { text: 'DRAWDOWN', y: 0.95, color: ct.muted, size: 11 },
     ...drawdown.map((d, i) => ({
-      text: `${d.name} max ${(d.min * 100).toFixed(1).replace('-', '−')}%`,
+      text: `${d.name}<br>max ${(d.min * 100).toFixed(1).replace('-', '−')}%`,
       y: 0.62 - i * 0.3, color: d.isHouse ? d.color : ct.text, size: 12,
     })),
   ].map((l) => ({
     x: 1, xref: 'paper', y: l.y, yref: 'paper', text: l.text, xshift: 10,
-    xanchor: 'left', yanchor: 'middle', showarrow: false, font: { color: l.color, size: l.size },
+    xanchor: 'left', yanchor: 'middle', align: 'left', showarrow: false, font: { color: l.color, size: l.size },
   }));
 
   const pdfReport = async () => {
@@ -593,6 +593,10 @@ export default function SppPanelPage() {
           <DataDownload traces={traces}
             name={fileNameOf(`${seriesTitle} · ${seriesFooter} · ${windowLabel}`)} />
         </div>
+        {/* The chart takes the left half of the panel; the right half is
+            kept free for the window metrics block. */}
+        <div className="spp-chart-split">
+        <div className="spp-chart-col">
         {traces.length ? (
           <div className="spp-chart-wrap" ref={chartWrap} onMouseLeave={() => setHover(null)}>
           <PlotlyChart
@@ -605,7 +609,7 @@ export default function SppPanelPage() {
               // the minus sign is clipped and -200 reads as 200. The right
               // margin holds the end-of-line labels (name and value). Top
               // and bottom margins are part of the label spacing above.
-              margin: { l: scale === 'alpha' ? 95 : 70, r: 150, t: 10, b: 60 },
+              margin: { l: scale === 'alpha' ? 84 : 58, r: 132, t: 10, b: 60 },
               annotations: endLabels,
               // 'x unified' so the hover event carries every trace at the
               // date; the card itself is the page's (see onChartHover). The
@@ -660,7 +664,7 @@ export default function SppPanelPage() {
             layout={{
               // Same left and right margins as the lines, so the two grids
               // share their x axis; the annotations sit in the right margin.
-              margin: { l: 70, r: 150, t: 6, b: 40 },
+              margin: { l: scale === 'alpha' ? 84 : 58, r: 132, t: 6, b: 40 },
               showlegend: false, hovermode: false,
               annotations: ddLabels,
               xaxis: { range: xRange },
@@ -668,6 +672,9 @@ export default function SppPanelPage() {
             }}
           />
         )}
+        </div>
+        <div className="spp-chart-side" aria-hidden="true" />
+        </div>
       </div>
 
       {/* The filter bar governs everything ABOVE this line. The windows and

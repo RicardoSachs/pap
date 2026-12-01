@@ -93,6 +93,14 @@
 /* The series chart's hover card, drawn by the page (Plotly's unified hover
    cannot sort its rows by value). Positioned next to the pointer inside
    the chart wrapper; pointer-events off so it never steals the hover. */
+/* The chart and its drawdown strip hold the left half of the panel; the
+   right half is reserved for the window metrics. One column when narrow. */
+.spp-chart-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; }
+.spp-chart-col { min-width: 0; }
+@media (max-width: 1000px) {
+  .spp-chart-split { grid-template-columns: minmax(0, 1fr); }
+  .spp-chart-side { display: none; }
+}
 .spp-chart-wrap { position: relative; }
 .spp-hover {
   position: absolute; z-index: 5; pointer-events: none; white-space: nowrap;

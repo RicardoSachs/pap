@@ -110,6 +110,8 @@ def compute(
         "te_zero_vol": te_zero_vol,
         "n_days": len(returns),
         "detail": detail,
+        # The intermediate inputs, for the --dump of the CLI.
+        "returns": returns, "filled": filled, "cov": cov,
         "stale": [k for k in model.stale(returns) if k != base_key],
         "fx_missing": sorted(fx_missing),
     }
@@ -167,8 +169,10 @@ def run(
         grid=grid, halflife_days=halflife_days, currency=currency.upper())
 
     detail = result["detail"]
-    detail.insert(0, "name", [labels.get(k, k) for k in detail.index])
+    detail.insert(0, "name", [labels.get(k, {}).get("name", k) for k in detail.index])
+    detail.insert(1, "procode", [labels.get(k, {}).get("procode", k) for k in detail.index])
     result.update(
+        asset_prices=asset_prices, fx_prices=fx_prices,
         portfolio=portfolio, benchmark=benchmark, as_of=as_of, currency=currency.upper(),
         fx_sources=fx_sources,
         # Forward legs net to zero, so the portfolio sum is NAV coverage.

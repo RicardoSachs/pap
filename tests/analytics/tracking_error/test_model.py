@@ -146,3 +146,7 @@ def test_compute_end_to_end_currency_legs():
                   {"1": "146_PEN", "2": "146_USD"}, list(days), currency="USD")
     # Active weights sum to zero here, so the reporting currency drops out.
     assert usd["te"] == pytest.approx(res["te"], rel=1e-10)
+    # What --dump writes is enough to redo the number by hand.
+    a = res["detail"]["active"]
+    assert float(a @ res["cov"] @ a) == pytest.approx(res["te"] ** 2)
+    assert res["filled"].shape == res["returns"].shape

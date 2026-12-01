@@ -76,6 +76,17 @@ def _portfolios(mapping) -> pd.DataFrame:
 
 # ---- transform_for_staging ------------------------------------
 
+def test_staging_trims_padded_currency_codes():
+    # FMS.ForwardPrecio returns the ISO codes padded to 4 chars.
+    raw = _raw_row(CodigoIsoMonedaNocional="USD ", CodigoIsoMonedaContraparte="PEN ",
+                   MonedaCompra="USD ", MonedaVenta="PEN ")
+    stg = transform.transform_for_staging(_raw_df([raw]), "batch_test")
+
+    assert stg.loc[0, "codigo_iso_moneda_nocional"] == "USD"
+    assert stg.loc[0, "codigo_iso_moneda_contraparte"] == "PEN"
+    assert stg.loc[0, "moneda_compra"] == "USD"
+    assert stg.loc[0, "moneda_venta"] == "PEN"
+
 def test_staging_date_conversion_and_tier_split():
     stg = transform.transform_for_staging(_raw_df([_raw_row()]), "batch_test")
 

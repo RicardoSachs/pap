@@ -12,8 +12,10 @@
 # (entity, action type) pairs that came back, so a skipped chunk leaves
 # the stored factors untouched instead of deleting them.
 #
-# Bulk sub-fields as the Terminal names them (verified 2026-11-26):
-#   Adjustment Date, Adjustment Factor, Operator Type, Flag
+# Bulk sub-fields as the API names them (from a live response, 2026-11-30;
+# the Terminal's FLDS screen shows the shorter "Operator Type" / "Flag"):
+#   Adjustment Date, Adjustment Factor,
+#   Adjustment Factor Operator Type, Adjustment Factor Flag
 # ---------------------------------------------------------------
 
 import logging
@@ -34,8 +36,8 @@ _RENAME = {
     "id": "parsekyable",
     "Adjustment Date": "date",
     "Adjustment Factor": "factor",
-    "Operator Type": "operator_type",
-    "Flag": "flag",
+    "Adjustment Factor Operator Type": "operator_type",
+    "Adjustment Factor Flag": "flag",
 }
 
 

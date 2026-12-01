@@ -65,7 +65,7 @@ def test_additive_bad_and_unmapped_rows_are_dropped():
 def test_normalize_maps_terminal_sub_fields():
     bulk = pd.DataFrame([{
         "id": "A US Equity", "Adjustment Date": D1, "Adjustment Factor": 0.95,
-        "Operator Type": 2.0, "Flag": 1.0,
+        "Adjustment Factor Operator Type": 2.0, "Adjustment Factor Flag": 1.0,
     }])
     out = _normalize(bulk, "NORMAL_CASH")
 
@@ -74,7 +74,7 @@ def test_normalize_maps_terminal_sub_fields():
         "factor": 0.95, "operator_type": 2, "flag": 1,
     }]
     with pytest.raises(ValueError):
-        _normalize(bulk.drop(columns="Flag"), "NORMAL_CASH")
+        _normalize(bulk.drop(columns="Adjustment Factor Flag"), "NORMAL_CASH")
 
 
 def test_universe_is_equity_px_last_only():

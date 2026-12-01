@@ -370,18 +370,23 @@ def _factors(conn, entity_id: int) -> dict:
     return {r["date"]: float(r["factor"]) for r in cur.fetchall()}
 
 
-def _convert(prices: dict, fx: dict) -> dict:
-    """Constituent priced in the index currency: px * fx, forward-filling
-    the FX leg onto the price dates. Dates before the first FX quote
-    are dropped (nothing to convert with)."""
+def _convert(prices: dict, fx: dict, divide: bool = False) -> dict:
+    """Constituent priced in the index currency: px * fx - or px / fx
+    when `divide` - forward-filling the FX leg onto the price dates.
+    Dates before the first FX quote are dropped (nothing to convert
+    with), and so is a date whose divisor is zero."""
     fx_dates = sorted(fx)
     out, i, last_fx = {}, 0, None
     for d in sorted(prices):
         while i < len(fx_dates) and fx_dates[i] <= d:
             last_fx = fx[fx_dates[i]]
             i += 1
-        if last_fx is not None:
+        if last_fx is None:
+            continue
+        if not divide:
             out[d] = prices[d] * last_fx
+        elif last_fx != 0:
+            out[d] = prices[d] / last_fx
     return out
 
 
@@ -419,8 +424,13 @@ def build_periods(conn, portfolio_id: int) -> list[dict]:
         constituents = []
         for c in definitions.constituents(conn, v["version_id"]):
             px = prices_of(c["series_id"])
+            # Conversion factor = fx / fx_divisor, a missing side read as 1:
+            # a quote that runs the other way (1 / rate) or a ratio of two
+            # series (ACWI / QQQ).
             if c["fx_series_id"] is not None:
                 px = _convert(px, prices_of(c["fx_series_id"]))
+            if c["fx_divisor_series_id"] is not None:
+                px = _convert(px, prices_of(c["fx_divisor_series_id"]), divide=True)
             constituents.append({
                 "label": c["label"], "weight": float(c["weight"]),
                 "prices": px, "factors": factors_of(c["entity_id"]),

@@ -65,6 +65,70 @@ function Report({ rows }) {
 
 const pctOf = (w) => `${(w * 100).toLocaleString('es-PE', { maximumFractionDigits: 2 })} %`;
 
+// How a stored constituent converts, as text: " × USDPEN", " ÷ USDPEN",
+// " × ACWI ÷ QQQ"; empty when it does not.
+export const conversionOf = (c) => (
+  (c.fx_series_id ? ` × ${c.fx_procode || 'FX'}` : '')
+  + (c.fx_divisor_series_id ? ` ÷ ${c.fx_divisor_procode || 'FX'}` : ''));
+
+// One side of a constituent's conversion: the chosen series as a chip, or
+// a search box. The matches show only while there is text in the box and
+// go when it is cleared or a series is picked - a list of every series
+// has no place in a table cell.
+function SeriesPicker({ sign, label, value, exclude = [], onChange }) {
+  const [text, setText] = useState('');
+  const [found, setFound] = useState(null);
+  const q = text.trim();
+
+  useEffect(() => {
+    if (!q) { setFound(null); return undefined; }
+    let live = true;
+    // Wait for a pause in the typing before asking.
+    const timer = setTimeout(() => {
+      apiGet(`/api/benchmarks/series?q=${encodeURIComponent(q)}&limit=8`)
+        .then((j) => { if (live) setFound(j.series || []); })
+        .catch(() => { if (live) setFound([]); });
+    }, 250);
+    return () => { live = false; clearTimeout(timer); };
+  }, [q]);
+
+  if (value) {
+    return (
+      <div className="bm-pick">
+        <span className="bm-pick-sign" aria-hidden="true">{sign}</span>
+        <span className="bm-pick-chip mono">{value.label}
+          <button type="button" aria-label={`${label}: remove ${value.label}`}
+            onClick={() => onChange(null)}>✕</button></span>
+      </div>
+    );
+  }
+  const shown = (found || []).filter((s) => !exclude.includes(s.series_id));
+  return (
+    <div className="bm-pick">
+      <span className="bm-pick-sign" aria-hidden="true">{sign}</span>
+      <div className="bm-pick-box">
+        <input className="date-input" placeholder="search a series…" aria-label={label}
+          value={text} onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => e.key === 'Escape' && setText('')} />
+        {q && found && (
+          <ul className="bm-pick-list">
+            {shown.map((s) => (
+              <li key={s.series_id}>
+                <button type="button"
+                  onClick={() => { onChange({ series_id: s.series_id, label: s.label }); setText(''); }}>
+                  <span className="mono">{s.label}</span>
+                  <span className="dim"> · {s.detail}{s.points ? '' : ' · no prices yet'}</span>
+                </button>
+              </li>
+            ))}
+            {!shown.length && <li className="dim">No series matches.</li>}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   // ---- which benchmarks exist ----
   const [list, setList] = useState(null);
@@ -139,7 +203,6 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   const [constituents, setConstituents] = useState([]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState(null);
-  const [fxCatalog, setFxCatalog] = useState([]);
   const [saveEcho, setSaveEcho] = useState('');
 
   useEffect(() => {
@@ -147,8 +210,6 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     // A ten-year history is the usual starting point for a new ticker.
     setTStart(`${Number(todayLocal().slice(0, 4)) - 10}-01-01`);
     loadList();
-    // A small catalog, always loaded, for the FX selectors.
-    apiGet('/api/benchmarks/series?limit=200').then((j) => setFxCatalog(j.series || [])).catch(() => {});
     // The house and its fund types, for the assignment.
     apiGet('/api/spp/config').then((c) => {
       if (c.funds?.length) setFunds(c.funds);
@@ -179,7 +240,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   const addConstituent = (s) => {
     if (constituents.some((c) => c.series_id === s.series_id)) return;
     setConstituents([...constituents, {
-      label: s.label, series_id: s.series_id, detail: s.detail, weight: '', fx_series_id: '',
+      label: s.label, series_id: s.series_id, detail: s.detail, weight: '',
+      fx: null, fxDivisor: null,
       points: s.points,
     }]);
   };
@@ -230,7 +292,9 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
       label: c.label, series_id: c.series_id,
       detail: `${c.field} · ${c.source} · ${c.procode}`,
       weight: String(+(c.weight * 100).toFixed(4)),
-      fx_series_id: c.fx_series_id ? String(c.fx_series_id) : '',
+      fx: c.fx_series_id ? { series_id: c.fx_series_id, label: c.fx_procode } : null,
+      fxDivisor: c.fx_divisor_series_id
+        ? { series_id: c.fx_divisor_series_id, label: c.fx_divisor_procode } : null,
     })));
     setSaveEcho({ ok: true, text: `Basket of version ${latest.version_id} loaded into the editor; saving creates a new version.` });
   };
@@ -261,7 +325,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
       supersedes_version_id: latest ? latest.version_id : null,
       constituents: constituents.map((c) => ({
         label: c.label, series_id: c.series_id, weight: Number(c.weight),
-        fx_series_id: c.fx_series_id ? Number(c.fx_series_id) : null,
+        fx_series_id: c.fx ? c.fx.series_id : null,
+        fx_divisor_series_id: c.fxDivisor ? c.fxDivisor.series_id : null,
       })),
     };
     const r = await apiSend(`/api/benchmarks/${encodeURIComponent(current.procode)}/versions`, 'POST', body);
@@ -404,9 +469,15 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
           <div className="controls" style={{ marginTop: 10 }}>
             <input className="date-input" placeholder="Search series (code, ticker, name, ISIN)…"
               aria-label="Search series"
-              value={query} onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && searchSeries()} />
-            <button className="btn" onClick={searchSeries}>Search</button>
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                // No text, no list: the results of a search that is no
+                // longer on screen would only be in the way.
+                if (!e.target.value.trim()) setResults(null);
+              }}
+              onKeyDown={(e) => e.key === 'Enter' && query.trim() && searchSeries()} />
+            <button className="btn" disabled={!query.trim()} onClick={searchSeries}>Search</button>
           </div>
           {results && (
             <div className="table-wrap" style={{ marginTop: 8 }}>
@@ -461,7 +532,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
           <div className="table-wrap" style={{ marginTop: 10 }}>
             <table>
               <thead><tr><th>Constituent</th><th>Series</th><th className="num">Weight</th>
-                <th>FX (optional)</th><th></th></tr></thead>
+                <th>Conversion (optional)</th><th></th></tr></thead>
               <tbody>
                 {constituents.length ? constituents.map((c, i) => (
                   <tr key={c.series_id}>
@@ -473,15 +544,15 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
                         onChange={(e) => setConstituents(
                           constituents.map((x, j) => (j === i ? { ...x, weight: e.target.value } : x)))} />
                     </td>
-                    <td>
-                      <select className="select" value={c.fx_series_id} aria-label={`FX of ${c.label}`}
-                        onChange={(e) => setConstituents(
-                          constituents.map((x, j) => (j === i ? { ...x, fx_series_id: e.target.value } : x)))}>
-                        <option value="">— no conversion —</option>
-                        {fxCatalog.map((s) => (
-                          <option key={s.series_id} value={String(s.series_id)}>{s.label} · {s.field} · {s.source}</option>
-                        ))}
-                      </select>
+                    <td className="bm-conv">
+                      <SeriesPicker sign="×" label={`Multiply ${c.label} by`} value={c.fx}
+                        exclude={[c.series_id, c.fxDivisor?.series_id]}
+                        onChange={(v) => setConstituents(
+                          constituents.map((x, j) => (j === i ? { ...x, fx: v } : x)))} />
+                      <SeriesPicker sign="÷" label={`Divide ${c.label} by`} value={c.fxDivisor}
+                        exclude={[c.series_id, c.fx?.series_id]}
+                        onChange={(v) => setConstituents(
+                          constituents.map((x, j) => (j === i ? { ...x, fxDivisor: v } : x)))} />
                     </td>
                     <td><button className="btn danger"
                       onClick={() => setConstituents(constituents.filter((_, j) => j !== i))}>Remove</button></td>
@@ -490,6 +561,10 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
               </tbody>
             </table>
           </div>
+          <p className="page-sub dim">Conversion: the constituent's price is multiplied by the × series
+            and divided by the ÷ series, each read at its last quote on or before the date. Only ÷ is
+            1 / series (a rate quoted the other way); both is a ratio of two series. Leave both empty
+            for no conversion.</p>
           <p className="page-sub">Sum of weights: <b className={sumOk ? 'pos' : 'neg'}>
             {weightSum.toLocaleString('es-PE', { maximumFractionDigits: 4 })}</b> (must be 1 or 100)</p>
 
@@ -545,7 +620,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
                     const ch = changes[c.series_id];
                     const mark = ch ? CHANGE_MARK[ch.change] : '';
                     const before = ch && ch.change === 'reweighted' ? ` (was ${pctOf(ch.weight_before)})` : '';
-                    return [`${c.label}${c.fx_series_id ? ' (with FX)' : ''}${mark ? ` · ${mark}` : ''}`,
+                    return [`${c.label}${conversionOf(c)}${mark ? ` · ${mark}` : ''}`,
                       `${pctOf(c.weight)}${before}`];
                   }),
                   ...dropped.map((r) => [`${r.label} · ${CHANGE_MARK.dropped}`, `was ${pctOf(r.weight_before)}`]),

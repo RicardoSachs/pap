@@ -305,7 +305,8 @@ export default function BenchmarksPanelPage() {
               <table className="spp-report"><tbody>
                 {latest.constituents.map((c) => (
                   <tr key={c.series_id}>
-                    <td>{c.label}{c.fx_series_id ? ' (with FX)' : ''} <span className="dim">· {c.procode} · {c.source}</span></td>
+                    <td>{c.label}{(c.fx_series_id ? ` × ${c.fx_procode || 'FX'}` : '')
+                      + (c.fx_divisor_series_id ? ` ÷ ${c.fx_divisor_procode || 'FX'}` : '')} <span className="dim">· {c.procode} · {c.source}</span></td>
                     <td className="num">{(c.weight * 100).toLocaleString('es-PE', { maximumFractionDigits: 2 })} %</td>
                   </tr>
                 ))}

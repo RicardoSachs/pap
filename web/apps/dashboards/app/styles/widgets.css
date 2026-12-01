@@ -155,3 +155,4 @@
    icon (28px), the buttons and the file input sit on one line, which
    .controls (align-items: flex-end) does not guarantee. */
 .upload-header { align-items: center; margin-top: 10px; }
+.upload-file { margin: 8px 0 0; }

@@ -5,8 +5,12 @@
 // Two panels, act on the left and see on the right:
 //
 //   LEFT   title, what is expected, and a header always in the same order:
-//          [format] [↓ Template] [file]. Below, the site's own fields
-//          (extra), the buttons (actions) and the echo of what happened.
+//          [format] [where the file comes from] [file]. The second slot is
+//          the template to fill in when the file is ours, or `source` - a
+//          link to whoever publishes it - when it is someone else's. Under
+//          the header, on a line of its own, the state of the chosen file;
+//          then the site's own fields (extra), the buttons (actions) and
+//          the echo of what happened.
 //   RIGHT  the preview of what the file brings, with an empty state that
 //          says what will appear there. Nothing seen on the right has
 //          touched the database yet; the panel says so.
@@ -32,6 +36,7 @@ const FileUpload = forwardRef(function FileUpload({
   description,
   format,
   template = null,
+  source = null,
   accept = '.xlsx,.xls,.csv',
   fileName = null,
   onChange,
@@ -57,13 +62,17 @@ const FileUpload = forwardRef(function FileUpload({
           {template && (
             <a className="btn" href={apiUrl(template)}>↓ Template · XLSX</a>
           )}
+          {!template && source}
           <input ref={ref} type="file" accept={accept} className="date-input"
             aria-label="File to upload" onChange={onChange} />
           {/* No sheet selector: the reader takes the first one. A "Sheet
               (optional)" box was one more question for the operator and
               almost never had an answer other than the first. */}
-          {fileName && <span className="page-sub dim" style={{ margin: 0 }}>{fileName}</span>}
         </div>
+        {/* Always under the header: next to the input it wrapped or not
+            depending on what else the header carried, and two uploads on
+            one page read as two different forms. */}
+        {fileName && <p className="page-sub dim upload-file">{fileName}</p>}
 
         {extra}
         {actions && <div className="controls" style={{ marginTop: 12 }}>{actions}</div>}

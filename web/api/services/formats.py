@@ -86,7 +86,7 @@ def _valor_cuota_history() -> dict:
         "columns": [],
         "sheet": _sheet("valor_cuota"),
         "notes": [
-            "Download it with the \"Open the SBS page\" button next to this one, "
+            "Download it from the \"SBS page\" button next to this one, "
             "and choose \"Valores cuota desde Agosto 1993\". Upload it as it "
             "comes: the sheet must keep its name.",
             "Future dates are discarded and reported.",

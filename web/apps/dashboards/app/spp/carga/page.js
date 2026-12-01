@@ -13,7 +13,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiGet, apiSend } from '../../../lib/api';
 import {
-  apiUrl, fDate, fTime, fmtMetric, fundsOf as fundsOfCfg, todayLocal, metricsOf, nInt, metricName,
+  fDate, fTime, fmtMetric, fundsOf as fundsOfCfg, todayLocal, metricsOf, nInt, metricName,
 } from '../../../lib/spp';
 import Log from '../../../components/Log';
 import Echo from '../../../components/Echo';
@@ -73,6 +73,13 @@ const HISTORY = {
       left as it is: the Excel never deletes.</>,
     format: 'valor_cuota_history',
     template: null,
+    // The file is the SBS's: where the AUM block offers its template,
+    // this one offers the page the file is downloaded from.
+    source: (
+      <a className="btn" target="_blank" rel="noreferrer"
+        href="https://www.sbs.gob.pe/app/stats/EstadisticaSistemaFinancieroResultadosHist.asp?c=FP-130706&Y=0">
+        ↗ SBS page</a>
+    ),
     accept: '.xls,.xlsx',
     empty: 'Choose the SBS Excel and you will see what it brings here, before anything touches the database.',
   },
@@ -84,6 +91,7 @@ const HISTORY = {
       it is: the Excel never deletes.</>,
     format: 'aum_history',
     template: '/api/spp/history/template?metric=fondo',
+    source: null,
     accept: '.xlsx',
     empty: 'Choose the AUM Excel and you will see what it brings here, before anything touches the database.',
   },
@@ -92,7 +100,7 @@ const HISTORY = {
 // One historical load: review under a token, then load in the chosen mode.
 // The same block serves every metric that has a historical Excel; `metric`
 // travels with both steps so the file is loaded as what it was reviewed as.
-function HistoryUpload({ metric, busy, start, onTaskDone, footer = null }) {
+function HistoryUpload({ metric, busy, start, onTaskDone }) {
   const spec = HISTORY[metric];
   const ref = useRef(null);
   const [name, setName] = useState('No file selected');
@@ -153,6 +161,7 @@ function HistoryUpload({ metric, busy, start, onTaskDone, footer = null }) {
       description={spec.description}
       format={spec.format}
       template={spec.template}
+      source={spec.source}
       accept={spec.accept}
       onChange={review}
       fileName={name}
@@ -163,7 +172,6 @@ function HistoryUpload({ metric, busy, start, onTaskDone, footer = null }) {
           onClick={() => load('replace')}>Load and correct</button>
       </>)}
       echo={echo}
-      footer={footer}
       previewStatus={report && `${report.file} · ${nInt(report.dates)} dates · ${fDate(report.from)} to ${fDate(report.to)}. Nothing has been saved.`}
       preview={report && (<>
         <Report rows={rows(report)} />
@@ -473,17 +481,10 @@ export default function SppCargaPage() {
       </div>
 
       {/* ===== 3 · Historical load from Excel ===== */}
-      <HistoryUpload metric="valor_cuota" busy={busy} start={start} onTaskDone={onTaskDone}
-        footer={<>
-          <a className="btn" target="_blank" rel="noreferrer"
-            href="https://www.sbs.gob.pe/app/stats/EstadisticaSistemaFinancieroResultadosHist.asp?c=FP-130706&Y=0">
-            Open the SBS page</a>
-          <a className="btn" href={apiUrl('/api/spp/export')}>↓ Download the whole book · CSV</a>
-        </>} />
+      <HistoryUpload metric="valor_cuota" busy={busy} start={start} onTaskDone={onTaskDone} />
 
       {/* ===== 4 · Historical load of the AUM ===== */}
-      <HistoryUpload metric="fondo" busy={busy} start={start} onTaskDone={onTaskDone}
-        footer={<a className="btn" href={apiUrl('/api/spp/export?metric=fondo')}>↓ Download the AUM book · CSV</a>} />
+      <HistoryUpload metric="fondo" busy={busy} start={start} onTaskDone={onTaskDone} />
 
     </div>
   );

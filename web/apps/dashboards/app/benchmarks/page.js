@@ -2,11 +2,14 @@
 // ---------------------------------------------------------------------------
 // Benchmarks · Panel: one composite index at a time - its level series over
 // a window, in level or base 100, next to the house fund it is assigned to
-// (SPP_BENCH_F2 -> PROFUTURO Fund 2); the returns over the standard
-// windows; and the composition in force.
+// (SPP_BENCH_F2 -> PROFUTURO Fund 2), wide on the left; a narrow column
+// with the returns over the standard windows, the realized risk over the
+// chart's window (volatility, tracking error, information ratio) and the
+// composition in force; and under both, the return windows of the SPP
+// tablero for the index, its fund and the fund's excess.
 //
-// Everything comes from /api/benchmarks (levels, versions) and, for the
-// overlay, /api/spp/series. Nothing here is written.
+// Everything comes from /api/benchmarks (levels, versions, windows, risk)
+// and, for the overlay, /api/spp/series. Nothing here is written.
 // ---------------------------------------------------------------------------
 'use client';
 
@@ -64,6 +67,8 @@ export default function BenchmarksPanelPage() {
   const [levels, setLevels] = useState(null);       // the whole series, once per benchmark
   const [house, setHouse] = useState(null);         // the house fund over the window
   const [versions, setVersions] = useState([]);
+  const [win, setWin] = useState(null);             // return windows, per benchmark
+  const [risk, setRisk] = useState(null);           // realized risk over the chart window
   const [error, setError] = useState(null);
 
   useEffect(() => {
@@ -93,8 +98,11 @@ export default function BenchmarksPanelPage() {
   useEffect(() => {
     if (!selected) return undefined;
     let live = true;
-    setLevels(null); setHouse(null); setError(null);
+    setLevels(null); setHouse(null); setWin(null); setError(null);
     const p = encodeURIComponent(selected);
+    apiGet(`/api/benchmarks/${p}/windows`)
+      .then((j) => { if (live) setWin(j); })
+      .catch(() => { if (live) setWin({ rows: [], columns: [] }); });
     apiGet(`/api/benchmarks/${p}/levels`)
       .then((j) => { if (live) setLevels(j.points || []); })
       .catch((e) => { if (live) setError(e.message); });
@@ -107,11 +115,11 @@ export default function BenchmarksPanelPage() {
   // The window, from the pill's period counted back from the series' own
   // last date (Custom brings its own two dates).
   const lastDate = levels?.length ? levels[levels.length - 1][0] : null;
-  const win = useMemo(() => periodWindow(period, lastDate,
+  const range = useMemo(() => periodWindow(period, lastDate,
     { customFrom: dash?.customFrom, customTo: dash?.customTo }),
   [period, lastDate, dash?.customFrom, dash?.customTo]);
-  const from = win.from;
-  const to = win.to || lastDate;
+  const from = range.from;
+  const to = range.to || lastDate;
   const windowed = useMemo(
     () => (levels || []).filter((p) => (!from || p[0] >= from) && (!to || p[0] <= to)), [levels, from, to]);
 
@@ -125,6 +133,18 @@ export default function BenchmarksPanelPage() {
       .catch(() => { if (live) setHouse(null); });
     return () => { live = false; };
   }, [compare, fund, houseName, from, to]);
+
+  // Risk follows the chart: same benchmark, same window.
+  useEffect(() => {
+    if (!selected || !from || !to) { setRisk(null); return undefined; }
+    let live = true;
+    setRisk(null);
+    const q = new URLSearchParams({ from, to });
+    apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/risk?${q}`)
+      .then((j) => { if (live) setRisk(j); })
+      .catch(() => { if (live) setRisk({}); });
+    return () => { live = false; };
+  }, [selected, from, to]);
 
   const ct = chartTheme();
   const traces = useMemo(() => {
@@ -164,6 +184,14 @@ export default function BenchmarksPanelPage() {
     ? `${fDate(dash.customFrom)} to ${fDate(dash.customTo)}` : period;
   const title = `${current?.display_name || '—'}`;
   const footer = scale === 'base' ? 'Rebased to 100' : 'In level';
+  const fmtPct = (v) => (v == null ? '-'
+    : `${(v * 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
+  const fmtRatio = (v) => (v == null ? '-'
+    : `${v > 0 ? '+' : ''}${v.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  // A thick rule where the unit changes (basis points -> percent), as in
+  // the SPP tables.
+  const winCols = win?.columns || [];
+  const unitBreak = new Set(winCols.filter((c, i) => i > 0 && c[2] !== winCols[i - 1][2]).map((c) => c[0]));
   const fileName = (t) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
@@ -197,7 +225,7 @@ export default function BenchmarksPanelPage() {
         </div>
       </div>
 
-      <div className="spp-two-up">
+      <div className="bm-split">
         <div className="panel">
           <div className="spp-chart-header">
             <span />
@@ -207,6 +235,7 @@ export default function BenchmarksPanelPage() {
           {traces.length ? (
             <PlotlyChart
               data={traces}
+              style={{ width: '100%', height: 560 }}
               layout={{
                 margin: { l: 70, r: 20, t: 10, b: 60 },
                 hovermode: 'x unified',
@@ -214,9 +243,11 @@ export default function BenchmarksPanelPage() {
                 yaxis: { type: 'linear', title: scale === 'base' ? 'Base 100' : 'Level' },
               }}
             />
-          ) : levels === null
-            ? <div className="loading">Loading…</div>
-            : <p className="page-sub dim">No computed levels for this benchmark: declare a version and rebuild in <b>Registry</b>.</p>}
+          ) : !selected
+            ? <p className="page-sub dim">No benchmark to show: declare one in <b>Registry</b>.</p>
+            : levels === null
+              ? <div className="loading">Loading…</div>
+              : <p className="page-sub dim">No computed levels for this benchmark: declare a version and rebuild in <b>Registry</b>.</p>}
           {traces.length > 0 && (
             <p className="page-sub dim" style={{ textAlign: 'center', margin: '6px 0 0' }}>
               {footer}{scale === 'base' && house?.length ? ` · ${houseName} F${fund} dotted, from the first common date` : ''}
@@ -239,6 +270,28 @@ export default function BenchmarksPanelPage() {
             <tr><td>Last level</td><td className="num">{current?.last_level == null ? '—'
               : current.last_level.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</td></tr>
           </tbody></table>
+
+          <div className="panel-title" style={{ marginTop: 16 }}>Risk · {windowLabel}</div>
+          <table className="spp-report"><tbody>
+            <tr><td>Volatility</td><td className="num">{fmtPct(risk?.volatility)}</td></tr>
+            {risk?.fund && (
+              <>
+                <tr><td>Volatility · {risk.fund}</td><td className="num">{fmtPct(risk.fund_volatility)}</td></tr>
+                <tr><td>Tracking error</td><td className="num">{fmtPct(risk.tracking_error)}</td></tr>
+                <tr><td>Information ratio</td>
+                  <td className={`num ${sign(risk.information_ratio == null ? null : +risk.information_ratio.toFixed(2))}`}>
+                    {fmtRatio(risk.information_ratio)}</td></tr>
+              </>
+            )}
+          </tbody></table>
+          <p className="page-sub dim" style={{ marginTop: 8 }}>
+            Annualized, from daily returns over the chart's window
+            {risk?.observations ? ` (${nInt(risk.observations)} returns, ${fDate(risk.from)} to ${fDate(risk.to)})` : ''}.
+            {risk?.fund
+              ? ` Tracking error and information ratio are ${risk.fund} against the index, on the dates both quote.`
+              : ' Tracking error and information ratio need a fund: assign the index to one in Registry.'}
+            {' '}A window under 20 returns gives no figure.
+          </p>
 
           <div className="panel-title" style={{ marginTop: 16 }}>Current composition</div>
           {latest ? (
@@ -263,6 +316,65 @@ export default function BenchmarksPanelPage() {
             </>
           ) : <p className="page-sub dim">No versions declared.</p>}
         </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">Performance windows</div>
+        {win?.control && (
+          <p className="page-sub" style={{ margin: '4px 0 0' }}>
+            Control {fDate(win.dates.t)} · month start {fDate(win.dates.month)} ·
+            M-1 {fDate(win.dates.month1)} · year start {fDate(win.dates.year)} ·
+            fiscal year start {fDate(win.dates.fy)}
+          </p>
+        )}
+        {win?.control ? (
+          <>
+            <div className="table-wrap bm-windows">
+              <table>
+                <colgroup>
+                  <col className="bm-col-name" />
+                  {winCols.map((c) => <col key={c[0]} />)}
+                </colgroup>
+                <thead><tr><th className="bm-name">&nbsp;</th>
+                  {winCols.map((c) => (
+                    <th key={c[0]} className={unitBreak.has(c[0]) ? 'bm-unit-break' : undefined}>{c[1]}</th>
+                  ))}</tr></thead>
+                <tbody>
+                  {win.rows.map((r) => {
+                    // The excess in whole basis points, as the relative
+                    // table of the SPP tablero.
+                    const digits = r.kind === 'excess' ? 0 : 1;
+                    return (
+                      <tr key={r.kind} className={`bm-row-${r.kind}`}>
+                        <td className="bm-name"
+                          style={r.kind === 'fund' ? { color: colorOf(cfg, houseName, true) } : undefined}>
+                          {r.label}</td>
+                        {winCols.map((c) => {
+                          const v = r.values[c[0]];
+                          const cls = v == null ? 'num dim' : `num ${sign(shownValue(v, c[2], digits))}`;
+                          return (
+                            <td key={c[0]} className={cls + (unitBreak.has(c[0]) ? ' bm-unit-break' : '')}>
+                              {fmtReturn(v, c[2], 'valor_cuota', digits)}</td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="page-sub">Newest on the left. Up to 6M in basis points; from YTD on in
+              percent. Trailing windows count back from the control date; 3Y, 5Y and 10Y are annualized.
+              FY is the fiscal year, 31/10 to 31/10. The daily columns are that day's move, not cumulative.
+              {win.rows.length > 1
+                ? ' The control date and the bases are the unit value book\'s closes; the index is read at its last level on or before each one.'
+                : ' The dates are the index\'s own: it is not assigned to a fund.'}</p>
+          </>
+        ) : !selected
+          ? <div className="page-sub dim">No benchmark to show.</div>
+          : win == null
+            ? <div className="loading">Loading…</div>
+            : <div className="page-sub dim">No computed levels for this benchmark.</div>}
       </div>
     </div>
   );

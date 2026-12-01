@@ -707,6 +707,20 @@ def _benchmark_rows(conn, ref: dict, house_returns: dict) -> tuple[list, list, l
     return levels, absolute, relative
 
 
+def return_columns(ref: dict, with_level: bool = True) -> list:
+    """[key, label, unit] per return window, the dated ones labelled from
+    the reference dates (shared with the Benchmarks panel)."""
+    labels = {
+        "d0": _dm(ref["t"]), "d1": _dm(ref["t1"]),
+        "d2": _dm(ref["t2"]), "d3": _dm(ref["t3"]),
+        "m1": _short_month(ref["month"]),
+        "m2": _short_month(ref["month1"]),
+        "a1": ref["year"].strftime("%Y") if ref["year"] else "—",
+    }
+    return [[k, (fixed or labels.get(k, k)), u] for k, fixed, u in RETURN_KEYS
+            if with_level or u != "level"]
+
+
 def windows(day=None, metric: str = "valor_cuota") -> dict:
     """
     Levels, absolute returns and relative returns (house minus each
@@ -775,21 +789,12 @@ def windows(day=None, metric: str = "valor_cuota") -> dict:
 
     level_columns = [[k, (_dmy(ref[k]) if k in ("year", "year1") else _dm(ref[k]))]
                      for k in LEVEL_KEYS]
-    return_labels = {
-        "d0": _dm(ref["t"]), "d1": _dm(ref["t1"]),
-        "d2": _dm(ref["t2"]), "d3": _dm(ref["t3"]),
-        "m1": _short_month(ref["month"]),
-        "m2": _short_month(ref["month1"]),
-        "a1": ref["year"].strftime("%Y") if ref["year"] else "—",
-    }
-    return_columns = [[k, (fixed or return_labels.get(k, k)), u]
-                      for k, fixed, u in RETURN_KEYS]
 
     return {"control": str(control),
             "dates": {k: (str(x) if x else None) for k, x in ref.items()},
             "metric": metric,
             "levels": levels, "absolute": absolute, "relative": relative,
-            "level_columns": level_columns, "return_columns": return_columns}
+            "level_columns": level_columns, "return_columns": return_columns(ref)}
 
 
 # ---- Monthly positions ----------------------------------------------------

@@ -118,6 +118,26 @@ def get_levels(procode: str,
     return result
 
 
+@router.get("/{procode}/windows")
+def get_windows(procode: str) -> dict:
+    """Return windows of the index, its house fund and the fund's excess."""
+    result = svc.windows(procode)
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
+@router.get("/{procode}/risk")
+def get_risk(procode: str,
+             date_from: str | None = Query(None, alias="from"),
+             date_to: str | None = Query(None, alias="to")) -> dict:
+    """Realized volatility, tracking error and information ratio over a window."""
+    result = svc.risk(procode, iso_date(date_from), iso_date(date_to))
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
 @router.get("/{procode}/table")
 def get_table(procode: str,
               limit: int = Query(60, ge=0, le=20000, description="0 = the whole book")) -> dict:

@@ -18,6 +18,7 @@ from src.db import onboard
 from src.db.connection import get_connection
 from src.db.queries import get_entity_id
 from src.pipelines.analytics.benchmark import definitions, removal
+from src.pipelines.analytics.benchmark import materialize as materialize_module
 from src.pipelines.analytics.benchmark.materialize import SOURCE_MODEL, materialize
 from src.pipelines.prices.sbs.valor_cuota import afps
 from web.api.services import spp
@@ -514,3 +515,139 @@ def risk(procode: str, date_from=None, date_to=None) -> dict | None:
                                     index=list(prices["date"]))
             label = f"{house_name} F{fund}"
     return {"procode": procode, "fund": label, **risk_metrics(own, fund_levels)}
+
+
+# ---- The Registry: preview of a basket not saved yet -------------------------
+# What the operator is building, before it becomes a version: each series
+# with the conversion applied to it, and the index those converted prices
+# chain into, day by day. Nothing is written. The arithmetic is the
+# materialization's own (_convert, chain), so the preview and the rebuilt
+# series cannot disagree; only the start differs - the preview is struck
+# at base 100 on the first date of its window, on its own, not chained to
+# the benchmark's earlier versions.
+
+PREVIEW_LOOKBACK_DAYS = 365
+
+
+def _series_labels(conn, series_ids: list[int]) -> dict[int, dict]:
+    if not series_ids:
+        return {}
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT sr.series_id, sr.entity_id, sr.field, sr.source, e.procode
+        FROM series_registry sr JOIN dim_entity e ON e.entity_id = sr.entity_id
+        WHERE sr.series_id = ANY(%s)
+        """, (series_ids,))
+    return {r["series_id"]: r for r in cur.fetchall()}
+
+
+def _optional_id(value) -> int | None:
+    return int(value) if value not in (None, "") else None
+
+
+def preview(payload: dict) -> dict:
+    """
+    The basket in the editor as it would price: per constituent the raw
+    series, the conversion and the converted price; and the index struck
+    at 100 on the first date of the window on which every constituent
+    has a converted price, with its daily change. `rows` newest first.
+
+    Weights are normalized by their sum, so a half-typed basket still
+    previews; `weights_ok` says whether they sum to 1 or 100 as a saved
+    version must. A constituent without a weight, or without prices,
+    leaves the index out and `problem` says why - the series table shows
+    either way.
+    """
+    wanted = payload.get("constituents") or []
+    limit = int(payload.get("rows") or 30)
+    out = {"constituents": [], "rows": [], "start": None, "end": None, "dates": 0,
+           "weights_ok": False, "problem": None}
+    if not wanted:
+        return out
+
+    legs = []
+    for c in wanted:
+        legs.append({"label": str(c.get("label") or "").strip() or f"series {c.get('series_id')}",
+                     "series_id": int(c["series_id"]),
+                     "fx": _optional_id(c.get("fx_series_id")),
+                     "div": _optional_id(c.get("fx_divisor_series_id")),
+                     "weight": c.get("weight")})
+
+    with get_connection() as conn:
+        ids = sorted({i for leg in legs for i in (leg["series_id"], leg["fx"], leg["div"])
+                      if i is not None})
+        info = _series_labels(conn, ids)
+        missing = [i for i in ids if i not in info]
+        if missing:
+            raise ValueError(f"Series {missing[0]} does not exist.")
+        prices = {i: materialize_module._prices(conn, i) for i in ids}
+        factors = {leg["series_id"]: materialize_module._factors(
+            conn, info[leg["series_id"]]["entity_id"]) for leg in legs}
+
+    for leg in legs:
+        raw = prices[leg["series_id"]]
+        px = raw
+        if leg["fx"] is not None:
+            px = materialize_module._convert(px, prices[leg["fx"]])
+        if leg["div"] is not None:
+            px = materialize_module._convert(px, prices[leg["div"]], divide=True)
+        leg["raw"], leg["converted"] = raw, px
+        meta = info[leg["series_id"]]
+        out["constituents"].append({
+            "label": leg["label"], "series_id": leg["series_id"],
+            "procode": meta["procode"], "field": meta["field"], "source": meta["source"],
+            "fx_procode": info[leg["fx"]]["procode"] if leg["fx"] is not None else None,
+            "fx_divisor_procode": info[leg["div"]]["procode"] if leg["div"] is not None else None,
+            "points": len(raw), "converted_points": len(px),
+            "from": str(min(px)) if px else None, "to": str(max(px)) if px else None,
+        })
+
+    empty = [leg["label"] for leg in legs if not leg["converted"]]
+    if empty:
+        out["problem"] = (f"No converted prices for {', '.join(empty)}: the series or its "
+                          "conversion has no data.")
+        return out
+    try:
+        weights = [float(leg["weight"]) for leg in legs]
+    except (TypeError, ValueError):
+        weights = []
+    if len(weights) != len(legs) or any(w <= 0 for w in weights):
+        out["problem"] = "Give every constituent a weight greater than zero to see the index."
+        return out
+    total = sum(weights)
+    out["weights_ok"] = abs(total - 1.0) < 1e-6 or abs(total - 100.0) < 1e-4
+
+    # The window: the last year of quotes, from the first date on which
+    # every constituent already has a converted price.
+    last = max(max(leg["converted"]) for leg in legs)
+    start = max(max(min(leg["converted"]) for leg in legs),
+                last - pd.Timedelta(days=PREVIEW_LOOKBACK_DAYS).to_pytimedelta())
+    period = {"from": start, "constituents": [
+        {"label": leg["label"], "weight": w / total, "prices": leg["converted"],
+         "factors": factors[leg["series_id"]], "series_id": leg["series_id"]}
+        for leg, w in zip(legs, weights)]}
+    try:
+        chained = materialize_module.chain([period])
+    except ValueError as exc:
+        out["problem"] = str(exc)
+        return out
+
+    raw_dates = {leg["series_id"]: sorted(leg["raw"]) for leg in legs}
+    rows, previous = [], None
+    for r in chained:
+        day = r["date"]
+        cells = []
+        for h in r["holdings"]:
+            sid = h["constituent"]["series_id"]
+            _, raw_px = materialize_module._quote_at(prices[sid], raw_dates[sid], day)
+            cells.append({"raw": raw_px, "converted": h["price"],
+                          "factor": (h["price"] / raw_px) if raw_px else None,
+                          "weight": h["weight"]})
+        rows.append({"date": str(day), "level": r["level"],
+                     "change": (r["level"] / previous - 1.0) if previous else None,
+                     "legs": cells})
+        previous = r["level"]
+    out.update({"start": str(chained[0]["date"]), "end": str(chained[-1]["date"]),
+                "dates": len(rows), "rows": rows[::-1][:limit]})
+    return out

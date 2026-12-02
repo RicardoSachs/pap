@@ -56,6 +56,20 @@ class VersionIn(BaseModel):
     constituents: list[ConstituentIn]
 
 
+class PreviewConstituentIn(BaseModel):
+    label: str = ""
+    series_id: int
+    # A basket being typed: the weight may still be empty.
+    weight: float | None = None
+    fx_series_id: int | None = None
+    fx_divisor_series_id: int | None = None
+
+
+class PreviewIn(BaseModel):
+    constituents: list[PreviewConstituentIn]
+    rows: int = 30
+
+
 class SeriesIn(BaseModel):
     procode: str
     name: str
@@ -169,6 +183,16 @@ def post_benchmark(body: BenchmarkIn) -> dict:
     and assigns it to a house fund when `fund` is given."""
     try:
         return svc.create(body.procode, body.display_name, body.base_currency, body.fund)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.post("/preview")
+def post_preview(body: PreviewIn) -> dict:
+    """The basket in the editor as it would price: series, conversions,
+    index and daily change. Reads only; nothing is stored."""
+    try:
+        return svc.preview(body.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 

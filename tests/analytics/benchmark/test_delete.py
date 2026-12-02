@@ -102,3 +102,73 @@ def test_delete_refuses_a_benchmark_another_one_holds(conn):
 def test_delete_refuses_an_unknown_benchmark(conn):
     with pytest.raises(LookupError):
         removal.delete_benchmark(conn, 999_999)
+
+
+def _rows_holding(conn, column_like: str, value: int) -> dict:
+    """{table.column: rows} over every base table of the schema with a
+    column whose name ends in `column_like` and holds `value`."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT c.table_name, c.column_name
+        FROM information_schema.columns c
+        JOIN information_schema.tables t
+          ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+        WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'
+          AND c.column_name LIKE %s AND c.data_type IN ('integer', 'bigint')
+        """, ("%" + column_like,))
+    found = {}
+    for r in cur.fetchall():
+        n = _count(conn, f'SELECT COUNT(*) AS n FROM "{r["table_name"]}" '
+                         f'WHERE "{r["column_name"]}" = %s', value)
+        if n:
+            found[f'{r["table_name"]}.{r["column_name"]}'] = n
+    return found
+
+
+def test_a_rebuilt_benchmark_leaves_no_row_anywhere_once_removed(conn):
+    """The removal lists its tables by hand; this looks in ALL of them, so
+    a table added later that holds a benchmark's rows fails here."""
+    from src.pipelines.analytics.benchmark.materialize import materialize
+
+    asset = get_or_create_entity_id(conn, "TEST_ASSET", "security", name="Asset")
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO series_registry (entity_id, field, domain, source, frequency, status) "
+        "VALUES (%s, 'PX_LAST', 'prices', 'test', 'daily', 'active') RETURNING series_id",
+        (asset,))
+    asset_series = cur.fetchone()["series_id"]
+    for day, px in ((dt.date(2026, 1, 2), 10.0), (dt.date(2026, 1, 5), 11.0),
+                    (dt.date(2026, 1, 6), 12.0)):
+        cur.execute("INSERT INTO fact_prices (series_id, date, price, source) "
+                    "VALUES (%s, %s, %s, 'test')", (asset_series, day, px))
+    fund = get_or_create_entity_id(conn, "SPP_TEST_F3", "fund", name="Test Fondo 3")
+
+    bench = definitions.ensure_benchmark(conn, "TEST_FULL", "Full")
+    definitions.assign(conn, bench["portfolio_id"], fund)
+    first = definitions.add_version(
+        conn, bench["portfolio_id"], effective_from=dt.date(2026, 1, 2),
+        method="buy_and_hold", change_type="initial", reason="test",
+        constituents=[{"label": "a", "series_id": asset_series, "weight": 1}])
+    second = definitions.add_version(
+        conn, bench["portfolio_id"], effective_from=dt.date(2026, 1, 5),
+        method="buy_and_hold", change_type="rebalance", reason="test",
+        supersedes_version_id=first,
+        constituents=[{"label": "a", "series_id": asset_series, "weight": 1}])
+    materialize(conn, bench["portfolio_id"])
+    assert _rows_holding(conn, "portfolio_id", bench["portfolio_id"])       # it is there
+
+    removal.delete_benchmark(conn, bench["portfolio_id"])
+
+    assert _rows_holding(conn, "portfolio_id", bench["portfolio_id"]) == {}
+    assert _rows_holding(conn, "series_id", bench["series_id"]) == {}
+    assert _rows_holding(conn, "entity_id", bench["entity_id"]) == {}
+    for version_id in (first, second):
+        assert _rows_holding(conn, "version_id", version_id) == {}
+    # What it was built from stays: the asset, its prices, the fund.
+    assert _count(conn, "SELECT COUNT(*) AS n FROM fact_prices WHERE series_id = %s",
+                  asset_series) == 3
+    assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity WHERE entity_id = %s", fund) == 1
+    # And the code is free again: a new benchmark can take it.
+    again = definitions.ensure_benchmark(conn, "TEST_FULL", "Full again")
+    assert again["portfolio_id"] != bench["portfolio_id"]

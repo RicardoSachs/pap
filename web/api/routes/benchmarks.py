@@ -135,9 +135,10 @@ def get_levels(procode: str,
 
 
 @router.get("/{procode}/windows")
-def get_windows(procode: str) -> dict:
-    """Return windows of the index, its house fund and the fund's excess."""
-    result = svc.windows(procode)
+def get_windows(procode: str, date: str | None = Query(None)) -> dict:
+    """Return windows of the index, its house fund and the fund's excess,
+    at a control date (the latest close when none is given)."""
+    result = svc.windows(procode, iso_date(date))
     if result is None:
         raise _not_found(procode)
     return result

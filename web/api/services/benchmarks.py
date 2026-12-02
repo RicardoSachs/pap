@@ -395,8 +395,10 @@ def _own_dates(conn, series_id: int) -> list:
     return [r["date"] for r in cur.fetchall()]
 
 
-def windows(procode: str) -> dict | None:
-    """Return windows of one benchmark; None when it does not exist."""
+def windows(procode: str, day=None) -> dict | None:
+    """Return windows of one benchmark at a control date (the last close
+    on or before `day`; the latest one when none is given). None when the
+    benchmark does not exist."""
     with get_connection() as conn:
         bench = definitions.benchmark_by_procode(conn, procode)
         if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:
@@ -416,7 +418,10 @@ def windows(procode: str) -> dict | None:
             dates = _own_dates(conn, bench["series_id"])
         if not dates:
             return empty
-        ref = spp.reference_dates(dates, dates[-1])
+        control = spp._control_date(dates, day)
+        if control is None:
+            return empty
+        ref = spp.reference_dates(dates, control)
         stored = spp._levels_at_or_before(conn, [bench["series_id"]], ref.values())
         lv = stored.get(bench["series_id"], {})
 

@@ -212,14 +212,14 @@ def get_indices_df(driver, run_date:date) -> pd.DataFrame:
 
     return lva_indices_df
 
-def _get_csv_name(run_date:date) -> str:
-    return 'Indices_RF_PE_' + run_date.strftime('%Y%m%d')
+def daily_path(run_date:date) -> Path:
+    """Raw file of one day. The ingestion pipeline reads the same path."""
+    return RAW_DIR / 'lva' / 'diarios' / f'Indices_RF_PE_{run_date:%Y%m%d}.csv'
 
 def save_df(df:pd.DataFrame, run_date:date) -> None:
-    df.to_csv(
-        RAW_DIR / 'lva' / 'diarios' / (_get_csv_name(run_date) + '.csv'),
-        index=False, 
-        encoding='utf-8-sig')
+    path = daily_path(run_date)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(path, index=False, encoding='utf-8-sig')
 
 def download_day(
         run_date:date,
@@ -247,7 +247,9 @@ def download_day(
         
         df = get_indices_df(driver, run_date)
         if df.empty:
+            # Not saved: an empty file would read as "downloaded" forever.
             logger.warning('HTML parsing returned no rows')
+            return False
         save_df(df, run_date)
         logger.info(f'Indices LVA downloaded for {run_date}')
         return True
@@ -277,8 +279,7 @@ def download_range(
 
     if not dates_to_download:
         logger.info('All eligible dates already in raw/. Nothing to download.')
-        driver.close()
-        return {'successed':[], 'failed':[], 'skipped':eligible_dates}
+        return {'succeeded': [], 'failed': [], 'skipped': list(eligible_dates)}
     
     logger.info(
         f'{len(dates_to_download)} dates missing from raw/. '
@@ -299,7 +300,7 @@ def download_range(
     
     for run_date in dates_to_download:
         try:
-            if Path(RAW_DIR / 'lva' / 'diarios' / (_get_csv_name(run_date) + '.csv')).exists():
+            if daily_path(run_date).exists():
                 day_results[run_date] = 'skipped'
                 continue
 
@@ -361,9 +362,7 @@ def _diff_against_raw(
     """
     missing = []
     for d in eligible_dates:
-        file_name = _get_csv_name(d)
-        present = (RAW_DIR / 'lva' / 'diarios' / (file_name + '.csv')).exists()
-        if not present:
+        if not daily_path(d).exists():
             missing.append(d)
     return missing
 

@@ -33,7 +33,9 @@
 #                                  reporting day
 #   09:00-11:45  ingest_sbs        every 15 min; runs once the SBS files
 #                                  are on the network share
-#   10:00-15:30  positions_fms     every 30 min; runs once every fund has
+#   09:00-12:00  acquire_lva       hourly; scrapes the prev Lima business
+#                                  day from the LVA portal and loads it
+#   10:00-15:30  positions_fms    every 30 min; runs once every fund has
 #                                  a CierreIDI (accounting close) for the
 #                                  prev reporting day
 #   15:00-17:30  acquire_spp       every 30 min; one visible-Chrome scrape
@@ -75,6 +77,18 @@ jobs:
     hour: 9
     minute: 30
     timezone: America/New_York   # operator job: office hours follow the NYSE session
+
+  # No gate: LVA's publication hour is unknown, so each slot logs in and
+  # asks for the prev Lima business day until its file is on disk, then
+  # loads it. The window is a first guess: narrow it from
+  # job_runs.finished_at of the acquire_lva rows that carry a run_date.
+  acquire_lva:
+    machine: BLOOMBERG-MSI
+    day_of_week: mon-fri
+    hour: "9-12"
+    minute: 0
+    timezone: America/Lima
+    misfire_grace_time: 1800
 
   # Gate: all SBS files for the prev reporting day on the network share
   # (the operator at acquire_sbs's image pad decides when that is).

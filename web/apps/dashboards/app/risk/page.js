@@ -1,0 +1,489 @@
+// web/apps/dashboards/app/risk/page.js
+// ---------------------------------------------------------------------------
+// Risk · Tracking error. Ex-ante tracking error of the fund in the global
+// pill against a benchmark picked here, over /api/risk:
+//
+//   - KPI strip: TE, the same with short-history names removed, the
+//     scenario TE once trades exist, coverage and NAV seen by the model
+//   - history: the stored rolling series (weights of each date, window
+//     ending on it) inside the pill's period; "Compute history" recomputes
+//     that range in the shared background task
+//   - calculator: trades as weight changes (% of NAV) against a cash line or
+//     another holding (a switch). The scenario recalculates by itself when
+//     the trade list changes, with the same covariance inputs; nothing is
+//     saved
+//   - contributors chart and detail table, base against scenario
+//
+// Units: TE and contributions are annualised fractions shown as %;
+// contributions sum to TE, "share" is the same number over TE (sums to 100%).
+// Asset keys are entity ids as text, or CCY_<code> for a currency exposure
+// (cash, deposits, receivables and forward legs of that currency).
+// ---------------------------------------------------------------------------
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
+import { apiGet, apiSend, pct, num } from '../../lib/api';
+import { useDashboard } from '../../components/DashboardProvider';
+import KpiBar from '../../components/KpiBar';
+import DataTable from '../../components/DataTable';
+import AssetPicker from '../../components/AssetPicker';
+import Log from '../../components/Log';
+import useTask from '../../components/useTask';
+
+const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
+
+const BLUE = '#5B8CFF';
+const AMBER = '#C9A84C';
+const LS_BENCH = 'profuturo.risk.benchmark';
+const WINDOW_DAYS = 756;
+const TOP_N = 15;
+const NUDGES = [-1, -0.5, 0.5, 1];      // one-click trades, % of NAV
+
+// halflife '' = equal weights. 11.2 days is RiskMetrics lambda 0.94.
+const ESTIMATORS = [
+  ['', 'Equal weights · 3 years'],
+  ['126', 'EWMA · half-life 126 days'],
+  ['63', 'EWMA · half-life 63 days'],
+  ['11.2', 'EWMA · λ 0.94 (11.2 days)'],
+];
+const FREQS = [['weekly', 'Weekly'], ['monthly', 'Month-end'], ['daily', 'Daily']];
+
+const signed = (x, digits = 2) => (x == null ? '—' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(digits)}%`);
+const tone = (x) => (x == null || x === 0 ? '' : x > 0 ? 'neg' : 'pos');   // more risk reads red
+
+export default function RiskPage() {
+  const { portfolioId, range } = useDashboard();
+  const { task, busy, start } = useTask();
+
+  const [benchmarks, setBenchmarks] = useState(null);
+  const [benchmark, setBenchmark] = useState('');
+  const [asOf, setAsOf] = useState('');             // '' = latest available
+  const [halflife, setHalflife] = useState('');
+  const [freq, setFreq] = useState('weekly');
+
+  const [base, setBase] = useState(null);
+  const [scenario, setScenario] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [recalculating, setRecalculating] = useState(false);
+  const [error, setError] = useState(null);
+  const [echo, setEcho] = useState(null);
+
+  // ---- calculator form ----
+  const [trades, setTrades] = useState([]);
+  const [asset, setAsset] = useState(null);         // { key, name }
+  const [mode, setMode] = useState('change');       // which box was typed: 'change' by x% | 'set' to x%
+  const [amount, setAmount] = useState('');
+  const [funding, setFunding] = useState('CCY_PEN');
+  const [calcError, setCalcError] = useState(null);
+  const amountRef = useRef(null);
+  const calcSeq = useRef(0);
+
+  // asset keys belong to a fund: a new fund starts a clean calculator
+  useEffect(() => { setTrades([]); setAsset(null); setAmount(''); setFunding('CCY_PEN'); }, [portfolioId]);
+
+  const query = useMemo(() => {
+    const sp = new URLSearchParams({ portfolio_id: portfolioId, benchmark, window_days: WINDOW_DAYS });
+    if (halflife) sp.set('halflife_days', halflife);
+    return sp;
+  }, [portfolioId, benchmark, halflife]);
+
+  // benchmarks once; remember the last one used
+  useEffect(() => {
+    apiGet('/api/benchmarks')
+      .then((j) => {
+        const items = j.benchmarks || [];
+        setBenchmarks(items);
+        let stored = '';
+        try { stored = localStorage.getItem(LS_BENCH) || ''; } catch { /* ignore */ }
+        setBenchmark(items.some((b) => b.procode === stored) ? stored : (items[0]?.procode || ''));
+      })
+      .catch((e) => { setBenchmarks([]); setError(e.message); });
+  }, []);
+
+  const pickBenchmark = (procode) => {
+    setBenchmark(procode);
+    try { localStorage.setItem(LS_BENCH, procode); } catch { /* ignore */ }
+  };
+
+  // base calculation
+  useEffect(() => {
+    if (!portfolioId || !benchmark) return;
+    let stale = false;
+    setLoading(true); setError(null); setScenario(null);
+    const sp = new URLSearchParams(query);
+    if (asOf) sp.set('date', asOf);
+    apiSend(`/api/risk/tracking-error?${sp}`, 'GET').then((r) => {
+      if (stale) return;
+      if (r.ok) setBase(r.data); else { setBase(null); setError(r.data.detail); }
+      setLoading(false);
+    });
+    return () => { stale = true; };
+  }, [portfolioId, benchmark, asOf, query]);
+
+  // stored history inside the pill's period
+  const loadHistory = () => {
+    if (!portfolioId || !benchmark) return;
+    const sp = new URLSearchParams(query);
+    sp.set('from', range.from); sp.set('to', range.to);
+    apiGet(`/api/risk/tracking-error/series?${sp}`)
+      .then((j) => setHistory(j.series || []))
+      .catch(() => setHistory([]));
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(loadHistory, [portfolioId, benchmark, query, range.from, range.to]);
+
+  const computeHistory = async () => {
+    setEcho(null);
+    const r = await apiSend('/api/risk/tracking-error/series', 'POST', {
+      portfolio_id: Number(portfolioId), benchmark, date_from: range.from, date_to: range.to,
+      freq, window_days: WINDOW_DAYS, halflife_days: halflife ? Number(halflife) : null,
+    });
+    if (!r.ok) { setEcho({ ok: false, text: r.data.detail }); return; }
+    start(r.data.action, (t) => {
+      loadHistory();
+      setEcho(t.error
+        ? { ok: false, text: `The history run failed: ${t.error}` }
+        : { ok: true, text: `History stored: ${t.result?.dates ?? 0} dates.` });
+    });
+  };
+
+  // ---- calculator ----
+  const baseRows = base?.rows || [];
+  const byKey = useMemo(() => Object.fromEntries(baseRows.map((r) => [r.key, r])), [baseRows]);
+  const tradable = useMemo(
+    () => baseRows.filter((r) => r.kind !== 'benchmark').sort((a, b) => a.name.localeCompare(b.name)),
+    [baseRows]);
+  const cashLines = useMemo(() => {
+    const keys = baseRows.filter((r) => r.kind === 'currency').map((r) => r.key);
+    return keys.includes('CCY_PEN') ? keys : ['CCY_PEN', ...keys];
+  }, [baseRows]);
+  const holdings = tradable.filter((r) => r.kind !== 'currency');
+  const lineName = (k) => byKey[k]?.name || (k.startsWith('CCY_') ? `${k.slice(4)} cash` : k);
+
+  // net weight change per asset key over every trade, funding legs included:
+  // this is what the scenario is priced on
+  const net = useMemo(() => {
+    const d = {};
+    for (const t of trades) {
+      d[t.key] = (d[t.key] || 0) + t.delta;
+      d[t.funding] = (d[t.funding] || 0) - t.delta;
+    }
+    return d;
+  }, [trades]);
+  const weightNow = (k) => (byKey[k]?.w_port || 0) + (net[k] || 0);   // base + trades so far
+
+  const tradeKey = asset?.key || '';
+  const currentWeight = weightNow(tradeKey);
+  const typed = amount === '' ? NaN : Number(amount);
+  const delta = Number.isNaN(typed) ? null : (mode === 'set' ? typed / 100 - currentWeight : typed / 100);
+  // the two boxes are one number: typing in either fills the other
+  const boxValue = (m) => (mode === m ? amount
+    : delta == null ? '' : ((m === 'set' ? currentWeight + delta : delta) * 100).toFixed(2));
+  const type = (m) => (e) => { setMode(m); setAmount(e.target.value); };
+
+  // same asset against the same line is one trade: a second entry adds to it
+  const addTrade = (d = delta) => {
+    if (!base || !tradeKey || !d || tradeKey === funding) return;
+    setTrades((list) => {
+      const same = list.find((t) => t.key === tradeKey && t.funding === funding);
+      return same
+        ? list.map((t) => (t === same ? { ...t, delta: t.delta + d } : t)).filter((t) => Math.abs(t.delta) > 1e-9)
+        : [...list, { id: Date.now(), key: tradeKey, name: asset.name, delta: d, funding }];
+    });
+    setAmount('');
+  };
+  const editTrade = (id, text) => {
+    const d = Number(text) / 100;
+    if (text === '' || Number.isNaN(d)) return;
+    setTrades((list) => (d ? list.map((t) => (t.id === id ? { ...t, delta: d } : t)) : list.filter((t) => t.id !== id)));
+  };
+  const removeTrade = (id) => setTrades((list) => list.filter((t) => t.id !== id));
+  const pickAsset = (r) => { setAsset({ key: r.key, name: r.name }); amountRef.current?.focus(); };
+  const onEnter = (e) => { if (e.key === 'Enter') addTrade(); };
+
+  // scenario follows the trade list by itself. The previous scenario stays on
+  // screen while the new one is priced; a late answer of an older list is dropped.
+  useEffect(() => {
+    const id = ++calcSeq.current;
+    const deltas = Object.fromEntries(Object.entries(net).filter(([, v]) => Math.abs(v) > 1e-9));
+    if (!base || !Object.keys(deltas).length) { setScenario(null); setRecalculating(false); setCalcError(null); return undefined; }
+    setRecalculating(true);
+    const timer = setTimeout(async () => {
+      const r = await apiSend('/api/risk/tracking-error/what-if', 'POST', {
+        portfolio_id: base.portfolio.portfolio_id, benchmark: base.benchmark, date: base.as_of,
+        window_days: base.window_days, halflife_days: base.halflife_days || null, deltas,
+      });
+      if (id !== calcSeq.current) return;
+      setRecalculating(false);
+      if (r.ok) { setScenario(r.data); setCalcError(null); } else { setScenario(null); setCalcError(r.data.detail); }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [net, base]);
+
+  // lines the trades would push below zero (an overdrawn cash line, a short)
+  const overdrawn = Object.keys(net).filter((k) => net[k] < 0 && weightNow(k) < -1e-9);
+
+  // ---- derived views ----
+  const rows = useMemo(() => {
+    const scn = Object.fromEntries((scenario?.rows || []).map((r) => [r.key, r]));
+    const keys = [...new Set([...baseRows.map((r) => r.key), ...Object.keys(scn)])];
+    return keys.map((k) => {
+      const b = byKey[k]; const s = scn[k];
+      const ref = b || s;
+      return {
+        __key: k, key: k, name: ref.name, kind: ref.kind, tier: (s || ref).tier,
+        n_obs: (s || ref).n_obs, beta: (s || ref).beta,
+        w_port: b?.w_port ?? 0, w_bench: ref.w_bench, active: b?.active ?? -ref.w_bench,
+        contribution: b?.contribution ?? 0, share: b?.share ?? 0,
+        scn_w_port: s ? s.w_port : null,
+        scn_contribution: s ? s.contribution : null,
+        scn_change: s ? s.contribution - (b?.contribution ?? 0) : null,
+      };
+    });
+  }, [baseRows, byKey, scenario]);
+
+  const gross = baseRows.reduce((s, r) => s + Math.abs(r.active), 0);
+  const fullGross = baseRows.filter((r) => r.tier === 'full').reduce((s, r) => s + Math.abs(r.active), 0);
+  const change = scenario && base ? scenario.te - base.te : null;
+  const movers = scenario
+    ? rows.filter((r) => Math.abs(r.scn_change || 0) > 5e-6)
+      .sort((a, b) => Math.abs(b.scn_change) - Math.abs(a.scn_change)).slice(0, 3)
+    : [];
+
+  const kpis = [
+    { label: 'Tracking error', value: base ? pct(base.te) : '—',
+      meta: base ? `as of ${base.as_of} · ${base.n_days} daily returns` : '' },
+    { label: 'Short history at zero vol', value: base ? pct(base.te_zero_vol) : '—',
+      meta: 'gap to TE = what rests on the backfill' },
+    { label: 'Scenario TE', value: scenario ? pct(scenario.te) : '—', accent: true,
+      meta: scenario ? `${signed(change)} vs base · ${trades.length} trade${trades.length === 1 ? '' : 's'}` : 'add a trade in the calculator' },
+    { label: 'Coverage', value: gross ? pct(fullGross / gross, 1) : '—', meta: 'active weight on full history' },
+    { label: 'NAV in model', value: base ? pct(base.w_port_sum, 1) : '—',
+      meta: base?.aum != null ? `AUM ${num(base.aum, 0)}` : '' },
+  ];
+
+  const top = [...rows]
+    .sort((a, b) => Math.abs(b.scn_contribution ?? b.contribution) - Math.abs(a.scn_contribution ?? a.contribution))
+    .slice(0, TOP_N).reverse();
+  const bar = (name, field, color) => ({
+    type: 'bar', orientation: 'h', name, marker: { color },
+    y: top.map((r) => r.name), x: top.map((r) => (r[field] ?? 0) * 100),
+    hovertemplate: '%{y}: %{x:.3f}%<extra></extra>',
+  });
+  const barTraces = scenario
+    ? [bar('Base', 'contribution', BLUE), bar('Scenario', 'scn_contribution', AMBER)]
+    : [bar('Base', 'contribution', BLUE)];
+
+  const historyTraces = [
+    { type: 'scatter', mode: 'lines+markers', name: 'Tracking error', line: { color: BLUE },
+      x: history.map((h) => h.date), y: history.map((h) => h.te * 100),
+      hovertemplate: '%{x}: %{y:.2f}%<extra></extra>' },
+    { type: 'scatter', mode: 'lines', name: 'Short history at zero vol', line: { color: AMBER, dash: 'dot' },
+      x: history.map((h) => h.date), y: history.map((h) => h.te_zero_vol * 100),
+      hovertemplate: '%{x}: %{y:.2f}%<extra></extra>' },
+  ];
+
+  const cols = [
+    { key: 'name', label: 'Asset', align: 'left',
+      render: (v, r) => (r.kind === 'benchmark' ? v
+        : <button className="btn" title="Trade this line in the calculator" onClick={() => pickAsset(r)}>{v}</button>) },
+    { key: 'kind', label: 'Kind', align: 'left', render: (v) => <span className="tag">{v}</span> },
+    { key: 'tier', label: 'History', align: 'left',
+      render: (v) => <span className={v === 'full' ? '' : 'neg'}>{v}</span> },
+    { key: 'n_obs', label: 'Obs', numeric: true, defaultHidden: true },
+    { key: 'beta', label: 'Beta', numeric: true, defaultHidden: true, render: (v) => (v == null ? '—' : v.toFixed(2)) },
+    { key: 'w_port', label: 'Fund', numeric: true, render: (v) => pct(v) },
+    { key: 'w_bench', label: 'Bench', numeric: true, render: (v) => pct(v) },
+    { key: 'active', label: 'Active', numeric: true, render: (v) => signed(v) },
+    { key: 'contribution', label: 'Contribution', numeric: true, render: (v) => pct(v, 3) },
+    { key: 'share', label: 'Share of TE', numeric: true, render: (v) => pct(v, 1) },
+    ...(scenario ? [
+      { key: 'scn_w_port', label: 'Scn fund', numeric: true, render: (v) => pct(v) },
+      { key: 'scn_contribution', label: 'Scn contribution', numeric: true, render: (v) => pct(v, 3) },
+      { key: 'scn_change', label: 'Δ contribution', numeric: true,
+        render: (v) => <span className={tone(v)}>{signed(v, 3)}</span>, csv: (v) => v },
+    ] : []),
+  ];
+  const totalRow = {
+    name: 'Total',
+    contribution: base ? pct(base.te, 3) : '',
+    share: base ? pct(1, 1) : '',
+    ...(scenario ? { scn_contribution: pct(scenario.te, 3), scn_change: signed(change, 3) } : {}),
+  };
+  const warnings = [
+    base?.fx_missing?.length ? `No FX series for ${base.fx_missing.join(', ')}: that exposure carries no currency risk.` : null,
+    base?.stale?.length ? `Stale prices (over half the daily returns are zero): ${base.stale.join(', ')}.` : null,
+    base && Math.abs(base.w_bench_sum - 1) > 0.001 ? `Benchmark weights sum to ${pct(base.w_bench_sum)}; rematerialize it.` : null,
+  ].filter(Boolean);
+
+  return (
+    <div>
+      <div className="page-brand-block">
+        <div className="page-brand-name">Profuturo Analytics</div>
+        <div className="page-dashboard-title">Risk</div>
+      </div>
+      <p className="page-sub">Tracking error · ex-ante, annualised: today&apos;s active weights against the
+        covariance of daily returns in PEN. Contributions sum to the tracking error.</p>
+
+      <div className="panel">
+        <div className="controls">
+          <div className="field"><label htmlFor="r-bench">Benchmark</label>
+            <select id="r-bench" className="select" value={benchmark} onChange={(e) => pickBenchmark(e.target.value)}>
+              {benchmarks === null && <option value="">Loading…</option>}
+              {benchmarks && !benchmarks.length && <option value="">No benchmark declared</option>}
+              {(benchmarks || []).map((b) => <option key={b.procode} value={b.procode}>{b.display_name}</option>)}
+            </select></div>
+          <div className="field"><label htmlFor="r-date">Weights as of</label>
+            <input id="r-date" className="date-input" type="date" value={asOf} onChange={(e) => setAsOf(e.target.value)} /></div>
+          <div className="field"><label htmlFor="r-est">Covariance</label>
+            <select id="r-est" className="select" value={halflife} onChange={(e) => setHalflife(e.target.value)}>
+              {ESTIMATORS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select></div>
+          {asOf && <div className="field"><label aria-hidden="true">&nbsp;</label>
+            <button className="btn" onClick={() => setAsOf('')}>Latest date</button></div>}
+        </div>
+      </div>
+
+      <KpiBar tiles={kpis} />
+
+      {error && <div className="panel error">Error: {error}</div>}
+      {warnings.map((w) => <div className="panel neg" key={w}>{w}</div>)}
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 18, alignItems: 'start' }}>
+        <div className="panel">
+          <div className="panel-title">History · rolling ex-ante ({range.from} → {range.to})</div>
+          {history.length
+            ? <PlotlyChart data={historyTraces} layout={{ yaxis: { title: '%', rangemode: 'tozero' } }} style={{ height: '320px' }} />
+            : <div className="muted">No stored history for this pair, covariance and period.</div>}
+          <div className="controls" style={{ marginTop: 12 }}>
+            <div className="field"><label htmlFor="r-freq">Cadence</label>
+              <select id="r-freq" className="select" value={freq} onChange={(e) => setFreq(e.target.value)}>
+                {FREQS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select></div>
+            <div className="field"><label aria-hidden="true">&nbsp;</label>
+              <button className="btn" disabled={busy || !benchmark || !portfolioId} onClick={computeHistory}
+                title="Recompute and store the history of the period in the pill">Compute history</button></div>
+          </div>
+          {task && <Log task={task} />}
+        </div>
+
+        <div className="panel">
+          <div className="panel-title">Top {TOP_N} contributors (% of tracking error units)</div>
+          {loading ? <div className="loading">Loading… the first read of a date takes a while.</div>
+            : rows.length
+              ? <PlotlyChart data={barTraces}
+                layout={{ barmode: 'group', margin: { l: 170, r: 20, t: 10, b: 40 },
+                  xaxis: { title: '%', zeroline: true, zerolinewidth: 2 }, yaxis: { automargin: true } }}
+                style={{ height: `${Math.max(320, top.length * (scenario ? 34 : 24))}px` }} />
+              : <div className="muted">—</div>}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">Calculator · trades on top of the {base?.as_of || ''} weights</div>
+        <p className="page-sub">Pick a holding or search any security, type the change or the new weight
+          (% of NAV) and press Enter. Each trade is taken from, or paid into, the &quot;against&quot; line. The
+          scenario recalculates by itself; nothing is saved.</p>
+        <div className="controls">
+          <AssetPicker key={portfolioId} held={tradable} value={asset} onSelect={setAsset} />
+          <div className="field"><label htmlFor="c-change">Change by %</label>
+            <input id="c-change" ref={amountRef} className="date-input" type="number" step="0.1" style={{ width: 100 }}
+              value={boxValue('change')} placeholder="+1.00" onChange={type('change')} onKeyDown={onEnter} /></div>
+          <div className="field"><label htmlFor="c-target">New weight %</label>
+            <input id="c-target" className="date-input" type="number" step="0.1" style={{ width: 100 }}
+              value={boxValue('set')} placeholder={tradeKey ? (currentWeight * 100).toFixed(2) : ''}
+              onChange={type('set')} onKeyDown={onEnter} /></div>
+          <div className="field"><label htmlFor="c-fund">Against</label>
+            <select id="c-fund" className="select" value={funding} onChange={(e) => setFunding(e.target.value)}>
+              <optgroup label="Cash">
+                {cashLines.map((k) => <option key={k} value={k}>{k.slice(4)} cash</option>)}
+              </optgroup>
+              <optgroup label="Switch with a holding">
+                {holdings.map((r) => <option key={r.key} value={r.key}>{r.name}</option>)}
+              </optgroup>
+            </select></div>
+          <div className="field"><label aria-hidden="true">&nbsp;</label>
+            <button className="btn primary" disabled={!base || !tradeKey || !delta || tradeKey === funding}
+              onClick={() => addTrade()}>Add trade</button></div>
+          <div className="field"><label>One click</label>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {NUDGES.map((n) => (
+                <button key={n} className="btn" disabled={!base || !tradeKey || tradeKey === funding}
+                  onClick={() => addTrade(n / 100)}>{n > 0 ? '+' : ''}{n}%</button>
+              ))}
+              <button className="btn" disabled={!base || !tradeKey || tradeKey === funding || Math.abs(currentWeight) < 1e-9}
+                title="Take the weight of this line to zero" onClick={() => addTrade(-currentWeight)}>Close</button>
+            </div></div>
+        </div>
+        <div className="muted mono" style={{ marginTop: 8, minHeight: 18 }}>
+          {tradeKey === funding && tradeKey ? 'The asset and the "against" line are the same.'
+            : tradeKey ? (
+              <>
+                {asset.name}: {pct(currentWeight)}
+                {delta ? ` → ${pct(currentWeight + delta)} (${signed(delta)}${base?.aum != null ? `, ≈ PEN ${num(delta * base.aum, 0)}` : ''})` : ' now'}
+                {' · '}{lineName(funding)}: {pct(weightNow(funding))}{delta ? ` → ${pct(weightNow(funding) - delta)}` : ''}
+              </>
+            ) : ''}
+        </div>
+
+        {trades.length > 0 && (
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table>
+              <thead><tr><th>Asset</th><th className="num">Δ weight %</th><th className="num">Weight after</th>
+                <th className="num">≈ PEN</th><th>Against</th><th /></tr></thead>
+              <tbody>
+                {trades.map((t) => (
+                  <tr key={t.id}>
+                    <td><button className="btn" title="Trade this line again"
+                      onClick={() => { setFunding(t.funding); pickAsset(t); }}>{t.name}</button></td>
+                    {/* uncontrolled: commits on Enter or on leaving the box; 0 removes the trade */}
+                    <td className="num"><input key={t.delta} className="date-input" type="number" step="0.1"
+                      style={{ width: 90, textAlign: 'right' }} defaultValue={(t.delta * 100).toFixed(2)}
+                      aria-label={`Weight change of ${t.name}`}
+                      onBlur={(e) => { if (e.target.value !== e.target.defaultValue) editTrade(t.id, e.target.value); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }} /></td>
+                    <td className="num">{pct(weightNow(t.key))}</td>
+                    <td className="num">{base?.aum != null ? num(t.delta * base.aum, 0) : '—'}</td>
+                    <td>{lineName(t.funding)}</td>
+                    <td><button className="btn danger" title="Remove this trade" aria-label={`Remove ${t.name}`}
+                      onClick={() => removeTrade(t.id)}>×</button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {overdrawn.map((k) => (
+          <div className="neg" key={k} style={{ marginTop: 8 }}>
+            {lineName(k)} would end at {pct(weightNow(k))}: the trades take more than the line holds.
+          </div>
+        ))}
+        <div className="controls" style={{ marginTop: 12, alignItems: 'center' }}>
+          <button className="btn" disabled={!trades.length} onClick={() => setTrades([])}>Clear trades</button>
+          {recalculating && <span className="muted">Recalculating…</span>}
+          {scenario && (
+            <span className="mono" style={{ opacity: recalculating ? 0.5 : 1 }}>
+              TE {pct(base.te)} → {pct(scenario.te)} (<span className={tone(change)}>{signed(change)}</span>)
+              {movers.length > 0 && <> · biggest moves: {movers.map((r, i) => (
+                <span key={r.key}>{i ? ', ' : ''}{r.name} <span className={tone(r.scn_change)}>{signed(r.scn_change, 3)}</span></span>
+              ))}</>}
+            </span>
+          )}
+          {calcError && <span className="neg">{calcError}</span>}
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-title">Detail</div>
+        {loading ? <div className="loading">Loading…</div>
+          : rows.length
+            ? <DataTable columns={cols} rows={rows} initialSort={scenario ? 'scn_contribution' : 'contribution'}
+              totalRow={totalRow} storageKey="risk-te"
+              exportName={`${base?.portfolio?.procode || 'fund'}_te_${base?.as_of || ''}`} />
+            : <div className="muted">No data.</div>}
+      </div>
+    </div>
+  );
+}

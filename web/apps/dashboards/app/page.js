@@ -84,6 +84,7 @@ const MODULES = [
   // OURS: the dashboards that do not exist upstream.
   { key: 'spp', name: 'SPP Unit Value', href: '/spp/', status: 'Daily · SBS source', live: true },
   { key: 'benchmarks', name: 'Benchmarks', href: '/benchmarks/', status: 'Composite indices · versions', live: true },
+  { key: 'risk', name: 'Risk', href: '/risk/', status: 'Tracking error · what-if calculator', live: true },
 ];
 
 export default function Home() {
@@ -187,7 +188,6 @@ export default function Home() {
           <div className="qa-div" />
           <div className="qa-soon-label">Coming Soon</div>
           <div className="qa-soon-row"><span>Attribution</span><span className="qa-planned">(planned)</span></div>
-          <div className="qa-soon-row"><span>Risk</span><span className="qa-planned">(planned)</span></div>
         </div>
       </div>
 

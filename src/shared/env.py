@@ -23,7 +23,9 @@ from dotenv import load_dotenv
 # NOTE: deliberately not reusing PROJECT_ROOT from src.shared.paths -
 # that one uses parents[3] and resolves above the repo.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-ENV_FILE = PROJECT_ROOT / '.env'
+# PGETL_ENV_FILE picks another file at the repo root (e.g. '.env.dev' for
+# the local synthetic database). Unset = '.env', as on the office machines.
+ENV_FILE = PROJECT_ROOT / (os.getenv('PGETL_ENV_FILE') or '.env')
 
 load_dotenv(ENV_FILE)
 

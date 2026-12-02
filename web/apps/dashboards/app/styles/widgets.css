@@ -210,3 +210,19 @@
    icon (28px), the buttons and the file input sit on one line, which
    .controls (align-items: flex-end) does not guarantee. */
 .upload-header { align-items: center; margin-top: 10px; }
+.upload-file { margin: 8px 0 0; }
+
+/* Rolling tracking error: the window input sits in the chart's top right,
+   next to the download. */
+.bm-roll-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.bm-roll-tools { display: flex; align-items: center; gap: 8px; }
+.bm-roll-tools label { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted, inherit); opacity: .75; white-space: nowrap; }
+.bm-roll-tools input { width: 84px; }
+.bm-roll-tools input.bm-roll-bad { border-color: var(--neg, #d64545); }
+
+/* Rolling alpha: the series wide on the left, its distribution on the right. */
+.bm-alpha-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@media (min-width: 1101px) {
+  .bm-alpha-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+}
+.bm-roll-tools { flex-wrap: wrap; justify-content: flex-end; }

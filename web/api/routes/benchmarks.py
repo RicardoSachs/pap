@@ -154,6 +154,40 @@ def get_risk(procode: str,
     return result
 
 
+@router.get("/{procode}/rolling-te")
+def get_rolling_te(procode: str,
+                   window: int = Query(svc.ROLLING_WINDOW_DEFAULT, ge=svc.ROLLING_WINDOW_MIN,
+                                       le=svc.ROLLING_WINDOW_MAX,
+                                       description="daily returns in each window"),
+                   date_from: str | None = Query(None, alias="from"),
+                   date_to: str | None = Query(None, alias="to")) -> dict:
+    """Rolling annualized tracking error of every AFP's fund against the index."""
+    result = svc.rolling_te(procode, window, iso_date(date_from), iso_date(date_to))
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
+@router.get("/{procode}/rolling-alpha")
+def get_rolling_alpha(procode: str,
+                      window: int = Query(svc.ROLLING_WINDOW_DEFAULT, ge=svc.ROLLING_WINDOW_MIN,
+                                          le=svc.ROLLING_WINDOW_MAX,
+                                          description="daily returns in each window"),
+                      against: str = Query(svc.AGAINST_BENCHMARK,
+                                           description="benchmark, or the name of an AFP"),
+                      date_from: str | None = Query(None, alias="from"),
+                      date_to: str | None = Query(None, alias="to")) -> dict:
+    """Rolling alpha of the house fund against the index or another AFP,
+    with the distribution of the figures and where the last one stands."""
+    try:
+        result = svc.rolling_alpha(procode, window, against, iso_date(date_from), iso_date(date_to))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
 @router.get("/{procode}/table")
 def get_table(procode: str,
               limit: int = Query(60, ge=0, le=20000, description="0 = the whole book")) -> dict:

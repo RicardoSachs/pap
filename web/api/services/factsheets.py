@@ -20,8 +20,15 @@
 #                 nothing else, which keeps them identical and lets a new
 #                 block appear in both without touching either.
 #
-#   The templates what a team saved: name, team, fund and the ordered list
-#                 of {key, title, params}. Never the figures.
+#   The templates what a team saved: name, team, fund, the sheet's settings
+#                 and the ordered list of {key, title, params, width,
+#                 height}. Never the figures.
+#
+# The sheet is a grid of six columns: a block takes a third, a half, two
+# thirds or the whole width, and consecutive blocks share a row while they
+# fit - two charts side by side, a chart next to its commentary. A chart
+# also has a height. Layout travels with the block and is the same on
+# screen and on paper.
 #
 # A block that fails (no benchmark for the fund, no data in the window)
 # renders as a block that says why; the rest of the sheet still prints.
@@ -49,6 +56,37 @@ _PERIOD_BASE = {"MTD": "month", "YTD": "year", "FY": "fy", "3M": "m3", "6M": "m6
 _MONTHS_BACK = {"1M": 1, "3M": 3, "6M": 6, "1Y": 12, "3Y": 36, "5Y": 60}
 MAX_BLOCKS = 40
 MAX_TEXT = 4000
+# Columns of the sheet's six-column grid each width takes.
+WIDTHS = {"third": 2, "half": 3, "two_thirds": 4, "full": 6}
+HEIGHTS = ("short", "normal", "tall")
+ORIENTATIONS = ("portrait", "landscape")
+
+
+def layout_of(item: dict, kind: str | None = None) -> dict:
+    """The width and height a block is drawn with: what was asked when it
+    is one of the known ones, else the whole width and the normal height.
+    A heading always spans the sheet. PURE."""
+    width = item.get("width") if item.get("width") in WIDTHS else "full"
+    height = item.get("height") if item.get("height") in HEIGHTS else "normal"
+    return {"width": "full" if kind == "heading" else width, "height": height}
+
+
+def rows_of(blocks: list[dict]) -> list[list[dict]]:
+    """
+    The blocks arranged in the rows they print in: consecutive blocks
+    share a row while their widths fit the six columns; a heading takes a
+    row of its own. PURE - the screen and the PDF follow the same rule
+    (CSS grid and pdf.js), and this is its statement in one place.
+    """
+    rows, used = [], 0
+    for b in blocks:
+        span = WIDTHS[layout_of(b, b.get("kind"))["width"]]
+        if not rows or used + span > 6:
+            rows.append([])
+            used = 0
+        rows[-1].append(b)
+        used += span
+    return rows
 
 
 class BlockError(ValueError):
@@ -600,7 +638,8 @@ def render(sheet: dict) -> dict:
     for item in sheet.get("blocks") or []:
         spec = CATALOG.get(item.get("key"))
         title = (item.get("title") or "").strip() or (spec["title"] if spec else item.get("key"))
-        base = {"key": item.get("key"), "title": title}
+        base = {"key": item.get("key"), "title": title,
+                **layout_of(item, spec["kind"] if spec else None)}
         if spec is None:
             out.append({**base, "kind": "error",
                         "error": f"The block '{item.get('key')}' is not in the catalog any more."})
@@ -647,14 +686,21 @@ def validate_template(payload: dict) -> dict:
                 raise ValueError(f"Block {i}: '{k}' is not a plain value.")
             if isinstance(v, str) and len(v) > MAX_TEXT:
                 raise ValueError(f"Block {i}: the text is too long ({MAX_TEXT} characters at most).")
+        for field, known in (("width", WIDTHS), ("height", HEIGHTS)):
+            if item.get(field) not in (None, "") and item[field] not in known:
+                raise ValueError(f"Block {i}: '{item[field]}' is not a {field} "
+                                 f"({', '.join(known)}).")
         clean.append({"key": spec["key"], "title": (item.get("title") or "").strip()[:160],
-                      "params": params})
+                      "params": params, **layout_of(item, spec["kind"])})
+    orientation = (payload.get("settings") or {}).get("orientation") or "portrait"
+    if orientation not in ORIENTATIONS:
+        raise ValueError(f"The orientation is {' or '.join(ORIENTATIONS)}.")
     return {"name": name, "team": (payload.get("team") or "").strip()[:80],
             "description": (payload.get("description") or "").strip()[:400],
-            "fund": fund, "blocks": clean}
+            "fund": fund, "settings": {"orientation": orientation}, "blocks": clean}
 
 
-_COLUMNS = "template_id, name, team, description, fund, blocks, created_at, updated_at"
+_COLUMNS = "template_id, name, team, description, fund, settings, blocks, created_at, updated_at"
 
 
 def _row(r: dict) -> dict:
@@ -693,10 +739,11 @@ def create_template(payload: dict) -> dict:
         _taken(cur, t)
         cur.execute(
             f"""
-            INSERT INTO factsheet_template (name, team, description, fund, blocks)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO factsheet_template (name, team, description, fund, settings, blocks)
+            VALUES (%s, %s, %s, %s, %s, %s)
             RETURNING {_COLUMNS}
-            """, (t["name"], t["team"], t["description"], t["fund"], Jsonb(t["blocks"])))
+            """, (t["name"], t["team"], t["description"], t["fund"],
+                  Jsonb(t["settings"]), Jsonb(t["blocks"])))
         row = cur.fetchone()
         conn.commit()
         return _row(row)
@@ -710,10 +757,12 @@ def update_template(template_id: int, payload: dict) -> dict | None:
         cur.execute(
             f"""
             UPDATE factsheet_template
-            SET name = %s, team = %s, description = %s, fund = %s, blocks = %s, updated_at = now()
+            SET name = %s, team = %s, description = %s, fund = %s, settings = %s, blocks = %s,
+                updated_at = now()
             WHERE template_id = %s
             RETURNING {_COLUMNS}
-            """, (t["name"], t["team"], t["description"], t["fund"], Jsonb(t["blocks"]), template_id))
+            """, (t["name"], t["team"], t["description"], t["fund"],
+                  Jsonb(t["settings"]), Jsonb(t["blocks"]), template_id))
         row = cur.fetchone()
         conn.commit()
         return _row(row) if row else None

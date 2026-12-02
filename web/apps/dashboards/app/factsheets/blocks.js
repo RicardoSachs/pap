@@ -20,9 +20,18 @@ const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr:
 // Lines that are not an AFP (a benchmark, a single series): a fixed order
 // of tones, the first one the brand's.
 const SCREEN_EXTRA = ['#E83224', '#4C8DF6', '#E0A030', '#2DD4A0'];
-const PAPER_AFP = ['#1f2933', '#6b7c93', '#a7b1bd', '#cfd5db'];
+// On paper a line that is not an AFP (a benchmark) goes dark: the AFPs keep
+// the colors they have on screen, so the reader finds each one where the
+// monitor taught them to look.
 const PAPER_HOUSE = '#D02B1F';
 const PAPER_EXTRA = ['#1f2933', '#3b6fb6', '#b07a1c'];
+
+// Columns of the sheet's six-column grid each width takes, and the height
+// of a chart on screen. The PDF reads the same widths.
+export const SPANS = { third: 2, half: 3, two_thirds: 4, full: 6 };
+export const WIDTH_LABELS = [['⅓', 'third'], ['½', 'half'], ['⅔', 'two_thirds'], ['Full', 'full']];
+export const HEIGHT_LABELS = [['Short', 'short'], ['Normal', 'normal'], ['Tall', 'tall']];
+const CHART_PX = { short: 240, normal: 340, tall: 460 };
 
 // "PROFUTURO F3" names the AFP's fund: the color is the AFP's.
 const afpName = (name) => String(name).replace(/ F\d$/, '');
@@ -34,15 +43,11 @@ const afpName = (name) => String(name).replace(/ F\d$/, '');
 export function plotOf(block, { cfg, paper = false } = {}) {
   const t = paper ? { muted: '#666666', text: '#222222' } : chartTheme();
   let extra = 0;
-  let other = 0;
   const colorFor = (tr) => {
-    if (paper) {
-      if (tr.house) return PAPER_HOUSE;
-      const known = colorOf(cfg, afpName(tr.name), true) !== GRAY_HEX;
-      return known ? PAPER_AFP[other++ % PAPER_AFP.length] : PAPER_EXTRA[extra++ % PAPER_EXTRA.length];
-    }
     const c = colorOf(cfg, afpName(tr.name), true);
-    return c !== GRAY_HEX ? c : SCREEN_EXTRA[extra++ % SCREEN_EXTRA.length];
+    if (c !== GRAY_HEX) return c;
+    if (paper) return tr.house ? PAPER_HOUSE : PAPER_EXTRA[extra++ % PAPER_EXTRA.length];
+    return SCREEN_EXTRA[extra++ % SCREEN_EXTRA.length];
   };
   const width = paper ? 2.4 : 1.7;
   const data = (block.traces || []).map((tr) => (tr.type === 'histogram' ? {
@@ -111,7 +116,7 @@ function Table({ block }) {
   );
 }
 
-export function BlockView({ block, cfg }) {
+export function BlockView({ block, cfg, height = 'normal' }) {
   if (block.kind === 'heading') return <h2 className="fs-heading">{block.text}</h2>;
   const rightMargin = (block.rules || []).some((r) => r.axis !== 'x') ? 46 : 16;
   let body = null;
@@ -132,7 +137,7 @@ export function BlockView({ block, cfg }) {
   } else if (block.kind === 'chart') {
     const { data, layout } = plotOf(block, { cfg });
     body = (
-      <PlotlyChart data={data} style={{ width: '100%', height: 340 }}
+      <PlotlyChart data={data} style={{ width: '100%', height: CHART_PX[height] || CHART_PX.normal }}
         layout={{ ...layout, margin: { l: 58 + 7 * (block.y_suffix || '').length, r: rightMargin, t: 22, b: 46 } }} />
     );
   }

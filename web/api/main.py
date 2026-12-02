@@ -19,8 +19,10 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI
+import psycopg
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from web.api.routes import (benchmarks, contribution, formats, portfolios,
@@ -54,6 +56,26 @@ app.include_router(risk.router)
 app.include_router(formats.router)
 app.include_router(tasks.router)
 app.include_router(status.router)
+
+
+SCHEMA_BEHIND = (
+    "The database is behind this version of the code ({what}). Run "
+    "scripts\Crear base.bat - it only adds what is missing and deletes "
+    "nothing - then try again.")
+
+
+@app.exception_handler(psycopg.errors.UndefinedColumn)
+@app.exception_handler(psycopg.errors.UndefinedTable)
+async def schema_behind(request: Request, exc: psycopg.Error) -> JSONResponse:
+    """
+    A query named a column or table the database does not have: the code
+    was updated and the schema was not. Without this the operator gets a
+    bare 500 on whichever button reached the new column first (removing
+    a benchmark, opening its versions) and nothing that says what to do.
+    """
+    what = str(exc).splitlines()[0]
+    logger.error(f"{request.method} {request.url.path}: schema behind the code - {what}")
+    return JSONResponse(status_code=500, content={"detail": SCHEMA_BEHIND.format(what=what)})
 
 
 @app.get("/api/health")

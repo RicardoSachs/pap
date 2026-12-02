@@ -372,7 +372,7 @@ export default function FactsheetsPage() {
                     const width = b.kind === 'heading' ? 'full' : (mine.width || b.width || 'full');
                     return (
                       <div key={mine.id ?? i} className={`fs-cell fs-w-${width}`}>
-                        <BlockView block={b} cfg={cfg} height={mine.height || b.height} />
+                        <BlockView block={b} cfg={cfg} height={mine.height || b.height} width={width} />
                       </div>
                     );
                   })}

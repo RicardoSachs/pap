@@ -39,8 +39,14 @@ const afpName = (name) => String(name).replace(/ F\d$/, '');
 /**
  * Plotly data and layout of a chart block. `paper`: white background and
  * print tones (the PDF); otherwise the live theme and the AFPs' own colors.
+ *
+ * A line chart carries the name and the last value of each series at the
+ * end of its line (as the SPP Panel does), so it reads without a legend:
+ * `plotPx` is the height of the plotting area, needed to keep neighbouring
+ * labels a line of type apart; `compact` (a narrow block) leaves the value
+ * out. The room the labels need on the right comes back as `labelMargin`.
  */
-export function plotOf(block, { cfg, paper = false } = {}) {
+export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false } = {}) {
   const t = paper ? { muted: '#666666', text: '#222222' } : chartTheme();
   let extra = 0;
   const colorFor = (tr) => {
@@ -73,7 +79,10 @@ export function plotOf(block, { cfg, paper = false } = {}) {
   const annotations = rules.map((r) => {
     const font = { size: r.now ? size + 1 : size, color: r.now ? (paper ? PAPER_HOUSE : SCREEN_EXTRA[0]) : t.muted };
     if (r.axis !== 'x') {
-      return { xref: 'paper', x: 1, xanchor: 'left', yref: 'y', y: r.at, text: r.label, showarrow: false, font };
+      // On the left, over its rule: the right margin belongs to the labels
+      // at the end of the lines.
+      return { xref: 'paper', x: 0, xanchor: 'left', xshift: 4, yref: 'y', y: r.at, yanchor: 'bottom',
+        text: r.label, showarrow: false, font };
     }
     return r.now
       ? { yref: 'paper', y: 0.9, xref: 'x', x: r.at, xanchor: 'left', xshift: 4, text: r.label, showarrow: false, font }
@@ -89,7 +98,61 @@ export function plotOf(block, { cfg, paper = false } = {}) {
     xaxis: { title: block.x_title, ticksuffix: block.x_suffix || '', hoverformat: histogram ? undefined : '%d %b %Y' },
     yaxis: { title: block.y_title, ticksuffix: block.y_suffix || '', zeroline: !!block.zero },
   };
-  return { data, layout };
+
+  // ---- Labels at the end of the lines ---------------------------------------
+  const lines = data.filter((d) => d.type === 'scatter' && d.y?.length && d.y[d.y.length - 1] != null);
+  let labelMargin = 0;
+  if (lines.length && plotPx > 0) {
+    let lo = Infinity; let hi = -Infinity;
+    lines.forEach((d) => d.y.forEach((v) => { if (v != null) { if (v < lo) lo = v; if (v > hi) hi = v; } }));
+    rules.filter((r) => r.axis !== 'x').forEach((r) => { lo = Math.min(lo, r.at); hi = Math.max(hi, r.at); });
+    if (block.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+    const pad = (hi - lo || Math.abs(hi) || 1) * 0.06;
+    lo -= pad; hi += pad;
+    const labelSize = paper ? 20 : 11;
+    const gap = (labelSize * 1.3) / (plotPx / (hi - lo));
+    const suffix = block.y_suffix || '';
+    const digits = suffix.includes('bps') ? 0 : 2;
+    const value = (v) => `${v.toLocaleString('es-PE', { minimumFractionDigits: digits, maximumFractionDigits: digits })}${suffix}`;
+    // One line: the title already says what it is, the label gives the figure.
+    const textOf = (d) => {
+      const last = d.y[d.y.length - 1];
+      if (lines.length === 1) return value(last);
+      return compact ? d.name : `${d.name}  ${value(last)}`;
+    };
+    const labels = lines.map((d) => ({
+      anchor: d.y[d.y.length - 1], color: d.line.color, text: textOf(d), bold: d.line.width > width,
+    })).sort((a, b) => b.anchor - a.anchor);
+    // Top-down: each label at least a line of type under the one above;
+    // bottom-up: the stack does not run past the floor.
+    labels.forEach((l, i) => { l.y = i ? Math.min(l.anchor, labels[i - 1].y - gap) : l.anchor; });
+    for (let i = labels.length - 1; i >= 0; i -= 1) {
+      const floor = i === labels.length - 1 ? lo + gap / 2 : labels[i + 1].y + gap;
+      labels[i].y = Math.max(labels[i].y, floor);
+    }
+    let x0 = null; let x1 = null;
+    lines.forEach((d) => {
+      if (x0 == null || d.x[0] < x0) x0 = d.x[0];
+      const last = d.x[d.x.length - 1];
+      if (x1 == null || last > x1) x1 = last;
+    });
+    layout.yaxis.range = [lo, hi];
+    // The lines run to the edge of the grid; the labels sit just outside it.
+    if (x0 != null && x1 != null && x0 !== x1) layout.xaxis.range = [x0, x1];
+    // Level date labels, fewer in a narrow block: tilted they eat the chart.
+    layout.xaxis.tickangle = 0;
+    if (compact) { layout.xaxis.nticks = 3; layout.xaxis.tickformat = '%b %y'; }
+    layout.showlegend = false;
+    layout.annotations = [...annotations, ...labels.map((l) => ({
+      xref: 'paper', x: 1, xanchor: 'left', xshift: paper ? 10 : 6, yref: 'y', y: l.y, yanchor: 'middle',
+      align: 'left', text: l.text, showarrow: false,
+      font: { color: l.color, size: labelSize, weight: l.bold ? 700 : 400 },
+    }))];
+    const longest = Math.max(...labels.map((l) => l.text.length));
+    // The screen's type is monospaced and wider than the paper's Helvetica.
+    labelMargin = Math.round(longest * labelSize * (paper ? 0.56 : 0.64) + (paper ? 26 : 20));
+  }
+  return { data, layout, labelMargin };
 }
 
 function Table({ block }) {
@@ -116,9 +179,8 @@ function Table({ block }) {
   );
 }
 
-export function BlockView({ block, cfg, height = 'normal' }) {
+export function BlockView({ block, cfg, height = 'normal', width = 'full' }) {
   if (block.kind === 'heading') return <h2 className="fs-heading">{block.text}</h2>;
-  const rightMargin = (block.rules || []).some((r) => r.axis !== 'x') ? 46 : 16;
   let body = null;
   if (block.kind === 'error') body = <p className="fs-error">{block.error}</p>;
   else if (block.kind === 'text') body = <p className="fs-text">{block.text}</p>;
@@ -135,10 +197,13 @@ export function BlockView({ block, cfg, height = 'normal' }) {
       </div>
     );
   } else if (block.kind === 'chart') {
-    const { data, layout } = plotOf(block, { cfg });
+    const px = CHART_PX[height] || CHART_PX.normal;
+    const margin = { l: 58 + 7 * (block.y_suffix || '').length, t: 22, b: 46 };
+    const { data, layout, labelMargin } = plotOf(block, {
+      cfg, plotPx: px - margin.t - margin.b, compact: width === 'third' });
     body = (
-      <PlotlyChart data={data} style={{ width: '100%', height: CHART_PX[height] || CHART_PX.normal }}
-        layout={{ ...layout, margin: { l: 58 + 7 * (block.y_suffix || '').length, r: rightMargin, t: 22, b: 46 } }} />
+      <PlotlyChart data={data} style={{ width: '100%', height: px }}
+        layout={{ ...layout, margin: { ...margin, r: Math.max(16, labelMargin) } }} />
     );
   }
   return (

@@ -44,13 +44,13 @@ export function rowsOf(blocks) {
   return rows;
 }
 
-function paperLayout(layout, { legend, sideLabels, widthMm }) {
+function paperLayout(layout, { margin, widthMm }) {
   const font = { family: 'Helvetica, Arial, sans-serif', size: 22, color: '#222' };
   const axis = { gridcolor: '#e6e6e6', linecolor: '#cccccc', zerolinecolor: '#777', tickfont: font, titlefont: font };
   return {
     ...layout,
     paper_bgcolor: '#ffffff', plot_bgcolor: '#ffffff', font,
-    margin: { l: 135, r: sideLabels ? 90 : 30, t: 40, b: legend ? 125 : 95 },
+    margin,
     legend: { orientation: 'h', y: -0.2, font },
     // Level labels, as many as the width holds: Plotly tilts them when they
     // do not fit, and tilted they ran into the note under the chart.
@@ -182,11 +182,15 @@ export async function downloadFactsheet({ sheet, rendered, cfg }) {
       at = doc.lastAutoTable.finalY + 4;
     } else if (b.kind === 'chart') {
       const mm = CHART_MM[b.height] || CHART_MM.normal;
-      const { data, layout } = plotOf(b, { cfg, paper: true });
+      // The labels at the end of the lines replace the legend, so a line
+      // chart needs no room under its axis for one.
+      const lineChart = !(b.traces || []).some((tr) => tr.type === 'histogram');
+      const margin = { l: 135, r: 30, t: 40, b: lineChart || (b.traces || []).length < 2 ? 95 : 125 };
+      const { data, layout, labelMargin } = plotOf(b, {
+        cfg, paper: true, plotPx: mm * PX_PER_MM - margin.t - margin.b, compact: box.w < 80 });
+      margin.r = Math.max(margin.r, labelMargin);
       const img = await Plotly.toImage(
-        { data, layout: paperLayout(layout, {
-          legend: data.length > 1, sideLabels: (b.rules || []).some((r) => r.axis !== 'x'),
-          widthMm: box.w }) },
+        { data, layout: paperLayout(layout, { margin, widthMm: box.w }) },
         { format: 'png', width: Math.round(box.w * PX_PER_MM), height: Math.round(mm * PX_PER_MM), scale: 1.2 });
       // 'FAST' = Flate: jsPDF stores the PNG uncompressed unless asked.
       doc.addImage(img, 'PNG', box.x, at, box.w, mm, undefined, 'FAST');

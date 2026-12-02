@@ -262,7 +262,8 @@ def download_day(
 def download_range(
         start_date:date,
         end_date:date,
-        timeout_seconds: int = 10
+        timeout_seconds: int = 10,
+        pause_seconds: float = 0.0
     ) -> dict:
     
     # Date range
@@ -317,7 +318,11 @@ def download_range(
             
             df = get_indices_df(driver, run_date)
             if df.empty:
+                # Not saved, as in download_day: an empty file would read
+                # as "downloaded" forever and the day would never be retried.
                 logger.warning('HTML parsing returned no rows')
+                day_results[run_date] = 'failed'
+                continue
             save_df(df, run_date)
             day_results[run_date] = 'ok'
 
@@ -325,6 +330,11 @@ def download_range(
         except Exception as e:
             logger.error(f'Error downloading {run_date}: {e}')
             day_results[run_date] = 'failed'
+        finally:
+            # A long range is thousands of queries to the portal: a breath
+            # between days when the caller asks for one.
+            if pause_seconds:
+                time.sleep(pause_seconds)
     
     driver.close()
 

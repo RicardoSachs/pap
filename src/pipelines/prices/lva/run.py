@@ -16,6 +16,12 @@
 #                          the previous Lima business day if its file is
 #                          not on disk yet, then run(). A polling job:
 #                          None keeps the day open for the next slot.
+#   run_backfill(...)      a range, DOWNLOADING what is not on disk: the
+#                          days missing between two dates (or since the
+#                          last date loaded) are scraped in sessions of a
+#                          few weeks and each stretch is loaded as soon as
+#                          it is down. Resumable: a day on disk is never
+#                          asked for again.
 #
 # Universe: config/pipelines.yaml -> prices.lva.tickers. It is a short
 # closed list, NOT discovered from the file (the LVA table lists every
@@ -28,7 +34,7 @@
 # ---------------------------------------------------------------
 
 import logging
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -56,6 +62,14 @@ HISTORY_DIR = RAW_DIR / "lva" / "historicos"
 
 # First date the LVA portal serves (src/scrapers/lva.py).
 DEFAULT_START = date(2007, 8, 1)
+
+# Business days scraped per browser session in a backfill. A session logs
+# in once; ending it every few weeks keeps a long backfill from riding one
+# login for hours, and loads each stretch before the next one starts.
+BACKFILL_CHUNK_DAYS = 40
+# A session that asked for at least this many days and got none is a broken
+# login or a changed page, not a run of holidays: the backfill stops there.
+BACKFILL_EMPTY_SESSION = 5
 
 
 def tickers() -> list[str]:
@@ -163,6 +177,124 @@ def run_history(path: Path | None = None) -> dict:
     facts_df = _load(stg_df)
     result = {"files": len(files), "staged": len(stg_df), "facts": len(facts_df)}
     logger.info(f"=== prices/lva history complete: {result} ===")
+    return result
+
+
+def last_loaded_date() -> date | None:
+    """The latest date fact_prices holds for an LVA series; None when the
+    feed has never been loaded."""
+    with get_connection() as conn:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT MAX(p.date) AS last
+            FROM fact_prices p
+            JOIN series_registry s ON s.series_id = p.series_id
+            WHERE s.source = %s
+            """, (SOURCE_LVA,))
+        return cur.fetchone()["last"]
+
+
+def plan_range(start_date: date, end_date: date, on_disk) -> dict:
+    """
+    What a range needs: its weekdays (the days the scraper asks the portal
+    for), split into those whose raw file is on disk and those missing.
+    PURE: `on_disk` says whether a date has its file.
+    """
+    start_date = max(start_date, DEFAULT_START)
+    eligible = [ts.date() for ts in pd.bdate_range(start_date, end_date)]
+    have = [d for d in eligible if on_disk(d)]
+    return {"start": start_date, "end": end_date, "eligible": eligible, "on_disk": have,
+            "missing": [d for d in eligible if not on_disk(d)]}
+
+
+def chunks(dates: list[date], size: int) -> list[list[date]]:
+    """Consecutive stretches of at most `size` dates. PURE."""
+    return [dates[i:i + size] for i in range(0, len(dates), size)]
+
+
+def run_backfill(start_date: date | None = None, end_date: date | None = None,
+                 download: bool = True, dry_run: bool = False,
+                 chunk_days: int = BACKFILL_CHUNK_DAYS,
+                 timeout_seconds: int = 10, pause_seconds: float = 1.0) -> dict:
+    """
+    Brings a range up to date: downloads the days that are not on disk
+    (unless download=False) and loads every day of the range that is.
+
+    Without a start it continues from the day after the last date loaded;
+    a feed that was never loaded needs one, so that nobody starts nineteen
+    years of scraping by leaving an argument out. Without an end it stops
+    at the previous Lima business day.
+
+    The missing days are scraped in sessions of `chunk_days`, and the
+    stretch each session covers is loaded before the next one starts: an
+    interrupted backfill keeps what it brought, and running it again
+    resumes where it stopped. A weekday the portal has no table for (a
+    holiday) counts as failed and is simply asked for again next time.
+
+    dry_run only reports the plan. Returns the plan with what was done.
+    """
+    from src.calendars.calendar_xlim import prev_business_day
+    from src.scrapers.lva import daily_path
+
+    end_date = end_date or prev_business_day(date.today())
+    if start_date is None:
+        last = last_loaded_date()
+        if last is None:
+            raise ValueError(
+                "No LVA data is loaded yet, so there is no date to continue from: "
+                f"give a start date (the portal starts on {DEFAULT_START}).")
+        start_date = last + timedelta(days=1)
+    result = {"start": start_date, "end": end_date, "eligible": 0, "on_disk": 0, "missing": 0,
+              "downloaded": [], "failed": [], "loaded": [], "dry_run": dry_run}
+    if start_date > end_date:
+        logger.info(f"lva backfill: nothing to do, loaded through {start_date - timedelta(days=1)}.")
+        return result
+
+    plan = plan_range(start_date, end_date, lambda d: daily_path(d).exists())
+    result.update(start=plan["start"], eligible=len(plan["eligible"]),
+                  on_disk=len(plan["on_disk"]), missing=len(plan["missing"]))
+    sessions = chunks(plan["missing"], chunk_days) if download else []
+    logger.info(
+        f"=== prices/lva | backfill {plan['start']}..{end_date} | "
+        f"{len(plan['eligible'])} weekdays: {len(plan['on_disk'])} on disk, "
+        f"{len(plan['missing'])} missing"
+        + (f" -> {len(sessions)} download session(s)" if download else " (not downloading)") + " ===")
+    if dry_run:
+        for i, days in enumerate(sessions, start=1):
+            logger.info(f"  session {i}: {days[0]}..{days[-1]} ({len(days)} days)")
+        return result
+
+    # Each session's stretch runs from where the previous one ended, so the
+    # days already on disk between sessions are loaded too, each once.
+    cursor = plan["start"]
+    if sessions:
+        from src.configs.machine_config import assert_scraper
+        from src.scrapers.lva import download_range
+
+        assert_scraper()
+        for i, days in enumerate(sessions, start=1):
+            logger.info(f"--- session {i}/{len(sessions)}: {days[0]}..{days[-1]} ({len(days)} days) ---")
+            got = download_range(days[0], days[-1], timeout_seconds=timeout_seconds,
+                                 pause_seconds=pause_seconds)
+            result["downloaded"] += got["succeeded"]
+            result["failed"] += got["failed"]
+            result["loaded"] += run_range(cursor, days[-1])
+            cursor = days[-1] + timedelta(days=1)
+            if len(days) >= BACKFILL_EMPTY_SESSION and not got["succeeded"]:
+                raise RuntimeError(
+                    f"The portal gave no table for any of the {len(days)} days of "
+                    f"{days[0]}..{days[-1]}. Check LVA_USER / LVA_PASSWORD in .env and that "
+                    "the portal opens by hand; what was already downloaded is loaded.")
+    if cursor <= end_date:
+        result["loaded"] += run_range(cursor, end_date)
+
+    logger.info(
+        f"=== prices/lva backfill complete: {len(result['downloaded'])} downloaded, "
+        f"{len(result['failed'])} without a table, {len(result['loaded'])} days loaded ===")
+    if result["failed"]:
+        logger.info(f"Without a table (holidays, or not published): "
+                    f"{[str(d) for d in sorted(result['failed'])][:40]}")
     return result
 
 

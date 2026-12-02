@@ -94,6 +94,10 @@ export default function BenchmarksPanelPage() {
   const [win, setWin] = useState(null);             // return windows, per benchmark
   const [risk, setRisk] = useState(null);           // realized risk over the chart window
   const [error, setError] = useState(null);
+  // The control date governs the WHOLE panel, as in the SPP one: charts,
+  // returns, risk and windows are read as of it. '' follows the index's
+  // last computed date.
+  const [controlDate, setControlDate] = useState('');
   // Rolling tracking error: what is typed, and the window it settles on a
   // moment later (so each keystroke does not ask the API).
   const [rollText, setRollText] = useState(String(ROLLING_DEFAULT));
@@ -140,11 +144,8 @@ export default function BenchmarksPanelPage() {
   useEffect(() => {
     if (!selected) return undefined;
     let live = true;
-    setLevels(null); setHouse(null); setWin(null); setError(null);
+    setLevels(null); setHouse(null); setError(null); setControlDate('');
     const p = encodeURIComponent(selected);
-    apiGet(`/api/benchmarks/${p}/windows`)
-      .then((j) => { if (live) setWin(j); })
-      .catch(() => { if (live) setWin({ rows: [], columns: [] }); });
     apiGet(`/api/benchmarks/${p}/levels`)
       .then((j) => { if (live) setLevels(j.points || []); })
       .catch((e) => { if (live) setError(e.message); });
@@ -156,12 +157,34 @@ export default function BenchmarksPanelPage() {
 
   // The window, from the pill's period counted back from the series' own
   // last date (Custom brings its own two dates).
+  const firstDate = levels?.length ? levels[0][0] : null;
   const lastDate = levels?.length ? levels[levels.length - 1][0] : null;
-  const range = useMemo(() => periodWindow(period, lastDate,
+  // The date everything is read at: the control date, on the index's last
+  // level at or before it; the index's last date when none was picked.
+  const asOf = useMemo(() => {
+    if (!controlDate || !levels?.length) return lastDate;
+    const at = [...levels].reverse().find((p) => p[0] <= controlDate);
+    return at ? at[0] : lastDate;
+  }, [controlDate, levels, lastDate]);
+  const upTo = useMemo(() => (levels || []).filter((p) => !asOf || p[0] <= asOf), [levels, asOf]);
+  const range = useMemo(() => periodWindow(period, asOf,
     { customFrom: dash?.customFrom, customTo: dash?.customTo }),
-  [period, lastDate, dash?.customFrom, dash?.customTo]);
+  [period, asOf, dash?.customFrom, dash?.customTo]);
   const from = range.from;
-  const to = range.to || lastDate;
+  // A custom period cannot run past the control date.
+  const to = range.to && asOf && range.to > asOf ? asOf : (range.to || asOf);
+
+  // Return windows at the control date.
+  useEffect(() => {
+    if (!selected) return undefined;
+    let live = true;
+    setWin(null);
+    const q = controlDate ? `?${new URLSearchParams({ date: controlDate })}` : '';
+    apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/windows${q}`)
+      .then((j) => { if (live) setWin(j); })
+      .catch(() => { if (live) setWin({ rows: [], columns: [] }); });
+    return () => { live = false; };
+  }, [selected, controlDate]);
   const windowed = useMemo(
     () => (levels || []).filter((p) => (!from || p[0] >= from) && (!to || p[0] <= to)), [levels, from, to]);
 
@@ -310,6 +333,11 @@ export default function BenchmarksPanelPage() {
 
       <div className="panel">
         <div className="controls spp-controls">
+          <div className="field"><label>Control date</label>
+            <input className="date-input" type="date" value={controlDate || lastDate || ''}
+              min={firstDate || undefined} max={lastDate || undefined} disabled={!lastDate}
+              title="Everything on this page is read as of this date"
+              onChange={(e) => e.target.value && setControlDate(e.target.value === lastDate ? '' : e.target.value)} /></div>
           <div className="field"><label>Benchmark{pillFund === 'all' ? '' : ` · Fund ${pillFund}`}</label>
             {visible.length
               ? <SppSeg items={visible.map((b) => [b.display_name, b.procode])} value={selected} onChange={setSelected} />
@@ -356,18 +384,18 @@ export default function BenchmarksPanelPage() {
 
         <div className="panel">
           <div className="panel-title">Performance</div>
-          <p className="page-sub">At the last computed level{lastDate ? ` (${fDate(lastDate)})` : ''}; each window
+          <p className="page-sub">At the {controlDate ? 'control date' : 'last computed level'}{asOf ? ` (${fDate(asOf)})` : ''}; each window
             starts at the last close before its start.</p>
           <table className="spp-report"><tbody>
             {RETURN_WINDOWS.map(([label, w]) => {
-              const r = windowReturn(levels, w);
+              const r = windowReturn(upTo, w);
               return (
                 <tr key={label}><td>{label}</td>
                   <td className={`num ${r == null ? 'dim' : sign(shownValue(r, 'pct'))}`}>{fmtReturn(r, 'pct')}</td></tr>
               );
             })}
-            <tr><td>Last level</td><td className="num">{current?.last_level == null ? '—'
-              : current.last_level.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</td></tr>
+            <tr><td>{controlDate ? 'Level' : 'Last level'}</td><td className="num">{!upTo.length ? '—'
+              : upTo[upTo.length - 1][1].toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</td></tr>
           </tbody></table>
 
           <div className="panel-title" style={{ marginTop: 16 }}>Risk · {windowLabel}</div>

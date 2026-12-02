@@ -7,6 +7,9 @@
 #     active return series (the identity the whole measure rests on)
 #   - a 2-asset case computed by hand; zero active weights give 0
 #   - contributions sum to TE
+#   - versus benchmark: asset TE is the sd of the simulated excess
+#     return, contributions + uncovered = TE with weights that do
+#     not sum to 1, contribution = sign * standalone * correlation
 #   - backfill: real days untouched, filled days = beta * bucket,
 #     beta recovered, diagonal term = s2 * n_filled / n_total
 #   - proxy tier: beta 1 and the bucket's median residual variance
@@ -22,6 +25,7 @@ import pytest
 
 from src.pipelines.analytics.tracking_error.model import (
     TRADING_DAYS, backfill_short, covariance, daily_returns, tracking_error,
+    versus_benchmark,
 )
 
 
@@ -150,3 +154,28 @@ def test_compute_end_to_end_currency_legs():
     a = res["detail"]["active"]
     assert float(a @ res["cov"] @ a) == pytest.approx(res["te"] ** 2)
     assert res["filled"].shape == res["returns"].shape
+
+
+def test_versus_benchmark_decomposition():
+    r = _returns()
+    cov = r.cov() * TRADING_DAYS
+    port = pd.Series([0.5, 0.3, -0.1, 0.2, 0.0], index=r.columns)     # sums to 0.9
+    bench = pd.Series([0.0, 0.2, 0.0, 0.3, 0.5], index=r.columns)
+    te, _ = tracking_error(port - bench, cov)
+    frame, uncovered = versus_benchmark(port, bench, cov)
+
+    alpha = r.sub(r @ bench, axis=0)                  # excess return of each asset
+    np.testing.assert_allclose(frame["asset_te"], alpha.std() * np.sqrt(TRADING_DAYS))
+    assert frame["contribution_vs_bench"].sum() + uncovered == pytest.approx(te)
+    assert uncovered != pytest.approx(0)
+    np.testing.assert_allclose(frame["contribution_vs_bench"],
+                               np.sign(port) * frame["standalone"] * frame["corr"])
+    active = r @ (port - bench)
+    np.testing.assert_allclose(frame["corr"], [alpha[c].corr(active) for c in r.columns])
+    assert frame.loc[r.columns[4], "contribution_vs_bench"] == 0      # benchmark-only leg
+
+    # fully invested: nothing uncovered, the column alone sums to TE
+    frame, uncovered = versus_benchmark(port / port.sum(), bench, cov)
+    te, _ = tracking_error(port / port.sum() - bench, cov)
+    assert uncovered == pytest.approx(0)
+    assert frame["contribution_vs_bench"].sum() == pytest.approx(te)

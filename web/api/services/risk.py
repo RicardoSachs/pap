@@ -142,6 +142,12 @@ def tracking_error(
             "active": _num(r["active"]),
             "contribution": _num(r["contribution"]),
             "share": _num(r["contribution"] / total) if total else None,
+            # the same TE on excess returns over the benchmark
+            "asset_te": _num(r["asset_te"]),
+            "standalone": _num(r["standalone"]),
+            "corr": _num(r["corr"]),
+            "contribution_bench": _num(r["contribution_vs_bench"]),
+            "share_bench": _num(r["contribution_vs_bench"] / total) if total else None,
         })
     names = detail["name"]
     return {
@@ -154,6 +160,8 @@ def tracking_error(
         "n_days": res["n_days"],
         "te": _num(total),
         "te_zero_vol": _num(res["te_zero_vol"]),
+        # contribution_bench over the rows + this == te
+        "uncovered_bench": _num(res["uncovered_vs_bench"]),
         "w_port_sum": _num(res["w_port_sum"]),
         "w_bench_sum": _num(res["w_bench_sum"]),
         "aum": aum,

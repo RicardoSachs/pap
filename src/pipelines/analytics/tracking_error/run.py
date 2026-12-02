@@ -24,6 +24,11 @@
 #   - short histories are completed by the beta-scaled backfill
 #     (model.backfill_short), then one covariance over the union of
 #     portfolio and benchmark assets
+#   - two decompositions of the same TE in `detail`: `contribution`
+#     on active weights (benchmark legs are rows of their own) and
+#     `contribution_vs_bench` on excess returns over the benchmark
+#     (legs spread over the holdings), with the standalone TE of each
+#     position; docs/TRACKING_ERROR_GROUPS.md section 2
 #   - te_zero_vol repeats the calculation with every non-'full' asset
 #     removed from the active weights: the gap to te is how much of
 #     the answer rests on the backfill
@@ -114,11 +119,14 @@ def compute(
     te, contribution = model.tracking_error(active, cov)
     te_zero_vol, _ = model.tracking_error(active.where(info["tier"] == "full", 0.0), cov)
 
+    versus, uncovered = model.versus_benchmark(port, bench, cov)
     detail = info.assign(w_port=port, w_bench=bench, active=active,
-                         contribution=contribution)
+                         contribution=contribution).join(versus)
     return {
         "te": te,
         "te_zero_vol": te_zero_vol,
+        # contribution_vs_bench.sum() + this == te (model.versus_benchmark)
+        "uncovered_vs_bench": uncovered,
         "n_days": len(returns),
         "detail": detail,
         # The intermediate inputs, for the --dump of the CLI.

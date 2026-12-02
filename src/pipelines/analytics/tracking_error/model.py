@@ -10,6 +10,9 @@
 #                   variance the fill lacks comes back on the diagonal
 #   covariance      equal-weighted or EWMA, plus that diagonal term
 #   tracking_error  TE and the per-asset contributions (sum to TE)
+#   versus_benchmark  the same TE read per holding against the whole
+#                   benchmark: excess-return (alpha) risk, standalone
+#                   TE, correlation and contributions
 #
 # Tiers (backfill_short), by real observations in the window:
 #   full       >= MIN_FULL; member of its bucket's return. Any missing
@@ -147,6 +150,46 @@ def tracking_error(active: pd.Series, cov: pd.DataFrame) -> tuple[float, pd.Seri
     te = float(np.sqrt(max(a @ sa, 0.0)))
     contrib = a * sa / te if te > 0 else np.zeros_like(a)
     return te, pd.Series(contrib, index=cov.index)
+
+
+def versus_benchmark(port: pd.Series, bench: pd.Series,
+                     cov: pd.DataFrame) -> tuple[pd.DataFrame, float]:
+    """
+    The decomposition on excess returns alpha_i = r_i - r_bench instead
+    of active weights. Same covariance, same TE; the benchmark legs are
+    spread over the holdings pro rata to portfolio weight. Per asset:
+
+      asset_te               sd(alpha_i): TE of 100% in the asset. The
+                             diagonal of the alpha covariance D S D',
+                             D = I - 1 bench', without building it:
+                             S_ii - 2 (S bench)_i + bench' S bench
+      standalone             |port_i| * asset_te: TE if this position
+                             were the only deviation from the benchmark
+      corr                   corr(alpha_i, active return)
+      contribution_vs_bench  port_i * cov(alpha_i, active return) / TE
+                             = sign(port_i) * standalone * corr
+
+    Returns (frame, uncovered). The contributions sum to TE only when
+    the portfolio weights sum to 1; `uncovered` is the remainder, the
+    weight the model did not see read as not held at benchmark:
+    contributions.sum() + uncovered == TE.
+    """
+    p = port.reindex(cov.index).fillna(0.0).to_numpy(dtype=float)
+    b = bench.reindex(cov.index).fillna(0.0).to_numpy(dtype=float)
+    s = cov.to_numpy()
+    sa = s @ (p - b)
+    te = float(np.sqrt(max((p - b) @ sa, 0.0)))
+    sb = s @ b
+    asset_te = np.sqrt(np.clip(np.diag(s) - 2 * sb + b @ sb, 0.0, None))
+    m = b @ sa                              # cov(r_bench, active return)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        corr = np.where((asset_te > 0) & (te > 0), (sa - m) / (asset_te * te), np.nan)
+        contribution = p * (sa - m) / te if te > 0 else np.zeros_like(p)
+        uncovered = float(-(1 - p.sum()) * m / te) if te > 0 else 0.0
+    frame = pd.DataFrame({
+        "asset_te": asset_te, "standalone": np.abs(p) * asset_te,
+        "corr": corr, "contribution_vs_bench": contribution}, index=cov.index)
+    return frame, uncovered
 
 
 def stale(returns: pd.DataFrame, zero_share: float = STALE_ZERO_SHARE) -> list:

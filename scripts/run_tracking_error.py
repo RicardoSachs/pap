@@ -23,7 +23,9 @@
 #
 # Prints the tracking error, the same number with the short-history
 # names at zero volatility, coverage by tier, the largest contributors
-# and every name that is not on full history. Nothing is stored.
+# on active weights and versus the benchmark (excess returns: asset
+# TE, standalone TE, correlation), and every name that is not on full
+# history. Nothing is stored.
 # Inputs runbook: docs/TRACKING_ERROR_INPUTS.md.
 # ---------------------------------------------------------------
 
@@ -109,6 +111,15 @@ def main() -> None:
     print(f"\nTop {args.top} contributors")
     print(top.head(args.top)[cols].to_string(index=False, float_format=fmt))
 
+    # Same TE on excess returns over the benchmark: the benchmark legs are
+    # spread over the holdings. contribution = sign(w) * standalone * corr.
+    vs_cols = ["name", "w_port", "asset_te", "standalone", "corr", "contribution_vs_bench"]
+    top = detail.reindex(detail["contribution_vs_bench"].abs().sort_values(ascending=False).index)
+    print(f"\nTop {args.top} contributors versus benchmark")
+    print(top.head(args.top)[vs_cols].to_string(index=False, float_format=fmt))
+    print(f"Sum {detail['contribution_vs_bench'].sum():.4%} + uncovered NAV "
+          f"{res['uncovered_vs_bench']:.4%} = TE {res['te']:.4%}")
+
     partial = detail[(detail["tier"] != "full") & (detail["active"] != 0)]
     if not partial.empty:
         print(f"\nNot on full history ({len(partial)})")
@@ -133,7 +144,9 @@ def _dump(res: dict, out: Path) -> None:
     """
     Everything needed to redo the number by hand. Matrix columns are
     asset keys (entity_id, or CCY_<code>); detail.csv maps key -> name.
-      detail.csv           weights, tier, n_obs, n_filled, beta, s2, contribution
+      detail.csv           weights, tier, n_obs, n_filled, beta, s2, contribution,
+                           and versus benchmark: asset_te, standalone, corr,
+                           contribution_vs_bench
       prices.csv           local-currency prices read (PX_LAST back-adjusted)
       fx.csv               FX levels, PEN per unit
       returns_real.csv     daily log returns in PEN before the backfill (blank = missing)

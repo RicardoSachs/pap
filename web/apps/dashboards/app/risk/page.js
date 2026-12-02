@@ -16,6 +16,13 @@
 //
 // Units: TE and contributions are annualised fractions shown as %;
 // contributions sum to TE, "share" is the same number over TE (sums to 100%).
+// Two decompositions of the same TE ("Contributions" selector):
+//   active  on active weights: benchmark legs are rows of their own
+//   bench   on excess returns over the benchmark: the legs are spread over
+//           the holdings; adds asset TE (100% in the asset), standalone TE
+//           (the position alone) and correlation with the active return.
+//           contribution = sign(weight) x standalone x correlation. NAV the
+//           model did not see is an "Uncovered NAV" row, so it still sums.
 // Asset keys are entity ids as text, or CCY_<code> for a currency exposure
 // (cash, deposits, receivables and forward legs of that currency).
 // ---------------------------------------------------------------------------
@@ -47,6 +54,7 @@ const ESTIMATORS = [
   ['63', 'EWMA · half-life 63 days'],
   ['11.2', 'EWMA · λ 0.94 (11.2 days)'],
 ];
+const VIEWS = [['active', 'On active weights'], ['bench', 'Versus benchmark']];
 const FREQS = [['weekly', 'Weekly'], ['monthly', 'Month-end'], ['daily', 'Daily']];
 
 const signed = (x, digits = 2) => (x == null ? '—' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(digits)}%`);
@@ -61,6 +69,7 @@ export default function RiskPage() {
   const [asOf, setAsOf] = useState('');             // '' = latest available
   const [halflife, setHalflife] = useState('');
   const [freq, setFreq] = useState('weekly');
+  const [view, setView] = useState('active');
 
   const [base, setBase] = useState(null);
   const [scenario, setScenario] = useState(null);
@@ -159,8 +168,15 @@ export default function RiskPage() {
     const keys = baseRows.filter((r) => r.kind === 'currency').map((r) => r.key);
     return keys.includes('CCY_PEN') ? keys : ['CCY_PEN', ...keys];
   }, [baseRows]);
-  const holdings = tradable.filter((r) => r.kind !== 'currency');
-  const lineName = (k) => byKey[k]?.name || (k.startsWith('CCY_') ? `${k.slice(4)} cash` : k);
+  const lineName = (k) => (k.startsWith('CCY_') ? `${k.slice(4)} cash` : byKey[k]?.name || k);
+  // "against" picker: cash lines pinned first, then the holdings (a switch)
+  const againstLines = useMemo(() => [
+    ...cashLines.map((k) => ({ key: k, name: `${k.slice(4)} cash`, w_port: byKey[k]?.w_port || 0, group: 'Cash', pinned: true })),
+    ...tradable.filter((r) => r.kind !== 'currency').map((r) => ({ ...r, group: 'Switch with a holding' })),
+  ], [cashLines, tradable, byKey]);
+  const against = useMemo(
+    () => ({ key: funding, name: funding.startsWith('CCY_') ? `${funding.slice(4)} cash` : byKey[funding]?.name || funding }),
+    [funding, byKey]);
 
   // net weight change per asset key over every trade, funding legs included:
   // this is what the scenario is priced on
@@ -229,20 +245,36 @@ export default function RiskPage() {
   const rows = useMemo(() => {
     const scn = Object.fromEntries((scenario?.rows || []).map((r) => [r.key, r]));
     const keys = [...new Set([...baseRows.map((r) => r.key), ...Object.keys(scn)])];
-    return keys.map((k) => {
+    const cf = view === 'bench' ? 'contribution_bench' : 'contribution';
+    const sf = view === 'bench' ? 'share_bench' : 'share';
+    const out = keys.map((k) => {
       const b = byKey[k]; const s = scn[k];
       const ref = b || s;
       return {
+        asset_te: ref.asset_te, corr: b?.corr ?? null, standalone: b?.standalone ?? 0,
+        scn_standalone: s ? s.standalone : null,
         __key: k, key: k, name: ref.name, kind: ref.kind, tier: (s || ref).tier,
         n_obs: (s || ref).n_obs, beta: (s || ref).beta,
         w_port: b?.w_port ?? 0, w_bench: ref.w_bench, active: b?.active ?? -ref.w_bench,
-        contribution: b?.contribution ?? 0, share: b?.share ?? 0,
+        contribution: b?.[cf] ?? 0, share: b?.[sf] ?? 0,
         scn_w_port: s ? s.w_port : null,
-        scn_contribution: s ? s.contribution : null,
-        scn_change: s ? s.contribution - (b?.contribution ?? 0) : null,
+        scn_contribution: s ? s[cf] : null,
+        scn_change: s ? s[cf] - (b?.[cf] ?? 0) : null,
       };
     });
-  }, [baseRows, byKey, scenario]);
+    // weight the model did not see: without this row the column misses TE
+    if (view === 'bench' && base && Math.abs(base.uncovered_bench || 0) > 1e-9) {
+      const u = base.uncovered_bench; const su = scenario ? scenario.uncovered_bench || 0 : null;
+      out.push({
+        __key: '__uncovered', key: '__uncovered', name: 'Uncovered NAV', kind: 'uncovered', tier: '',
+        w_port: 1 - base.w_port_sum, w_bench: 0, active: null, asset_te: null, corr: null, standalone: null,
+        contribution: u, share: base.te ? u / base.te : null,
+        scn_w_port: scenario ? 1 - scenario.w_port_sum : null, scn_standalone: null,
+        scn_contribution: su, scn_change: scenario ? su - u : null,
+      });
+    }
+    return out;
+  }, [baseRows, byKey, scenario, view, base]);
 
   const gross = baseRows.reduce((s, r) => s + Math.abs(r.active), 0);
   const fullGross = baseRows.filter((r) => r.tier === 'full').reduce((s, r) => s + Math.abs(r.active), 0);
@@ -287,7 +319,7 @@ export default function RiskPage() {
 
   const cols = [
     { key: 'name', label: 'Asset', align: 'left',
-      render: (v, r) => (r.kind === 'benchmark' ? v
+      render: (v, r) => (r.kind === 'benchmark' || r.kind === 'uncovered' ? v
         : <button className="btn" title="Trade this line in the calculator" onClick={() => pickAsset(r)}>{v}</button>) },
     { key: 'kind', label: 'Kind', align: 'left', render: (v) => <span className="tag">{v}</span> },
     { key: 'tier', label: 'History', align: 'left',
@@ -297,10 +329,16 @@ export default function RiskPage() {
     { key: 'w_port', label: 'Fund', numeric: true, render: (v) => pct(v) },
     { key: 'w_bench', label: 'Bench', numeric: true, render: (v) => pct(v) },
     { key: 'active', label: 'Active', numeric: true, render: (v) => signed(v) },
+    ...(view === 'bench' ? [
+      { key: 'asset_te', label: 'Asset TE', numeric: true, render: (v) => pct(v) },
+      { key: 'standalone', label: 'Standalone TE', numeric: true, render: (v) => pct(v, 3) },
+      { key: 'corr', label: 'Corr', numeric: true, render: (v) => (v == null ? '—' : v.toFixed(2)) },
+    ] : []),
     { key: 'contribution', label: 'Contribution', numeric: true, render: (v) => pct(v, 3) },
     { key: 'share', label: 'Share of TE', numeric: true, render: (v) => pct(v, 1) },
     ...(scenario ? [
       { key: 'scn_w_port', label: 'Scn fund', numeric: true, render: (v) => pct(v) },
+      ...(view === 'bench' ? [{ key: 'scn_standalone', label: 'Scn standalone', numeric: true, render: (v) => pct(v, 3) }] : []),
       { key: 'scn_contribution', label: 'Scn contribution', numeric: true, render: (v) => pct(v, 3) },
       { key: 'scn_change', label: 'Δ contribution', numeric: true,
         render: (v) => <span className={tone(v)}>{signed(v, 3)}</span>, csv: (v) => v },
@@ -341,6 +379,11 @@ export default function RiskPage() {
             <select id="r-est" className="select" value={halflife} onChange={(e) => setHalflife(e.target.value)}>
               {ESTIMATORS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select></div>
+          <div className="field"><label htmlFor="r-view">Contributions</label>
+            <select id="r-view" className="select" value={view} onChange={(e) => setView(e.target.value)}
+              title="Same tracking error, split on active weights or on excess returns over the benchmark">
+              {VIEWS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select></div>
           {asOf && <div className="field"><label aria-hidden="true">&nbsp;</label>
             <button className="btn" onClick={() => setAsOf('')}>Latest date</button></div>}
         </div>
@@ -370,7 +413,7 @@ export default function RiskPage() {
         </div>
 
         <div className="panel">
-          <div className="panel-title">Top {TOP_N} contributors (% of tracking error units)</div>
+          <div className="panel-title">Top {TOP_N} contributors · {view === 'bench' ? 'versus benchmark' : 'on active weights'} (% of tracking error units)</div>
           {loading ? <div className="loading">Loading… the first read of a date takes a while.</div>
             : rows.length
               ? <PlotlyChart data={barTraces}
@@ -395,15 +438,9 @@ export default function RiskPage() {
             <input id="c-target" className="date-input" type="number" step="0.1" style={{ width: 100 }}
               value={boxValue('set')} placeholder={tradeKey ? (currentWeight * 100).toFixed(2) : ''}
               onChange={type('set')} onKeyDown={onEnter} /></div>
-          <div className="field"><label htmlFor="c-fund">Against</label>
-            <select id="c-fund" className="select" value={funding} onChange={(e) => setFunding(e.target.value)}>
-              <optgroup label="Cash">
-                {cashLines.map((k) => <option key={k} value={k}>{k.slice(4)} cash</option>)}
-              </optgroup>
-              <optgroup label="Switch with a holding">
-                {holdings.map((r) => <option key={r.key} value={r.key}>{r.name}</option>)}
-              </optgroup>
-            </select></div>
+          {/* cleared, it falls back to PEN cash: a trade always has a counterpart */}
+          <AssetPicker key={`against-${portfolioId}`} label="Against" heldOnly held={againstLines} value={against}
+            onSelect={(v) => setFunding(v ? v.key : 'CCY_PEN')} />
           <div className="field"><label aria-hidden="true">&nbsp;</label>
             <button className="btn primary" disabled={!base || !tradeKey || !delta || tradeKey === funding}
               onClick={() => addTrade()}>Add trade</button></div>
@@ -476,7 +513,11 @@ export default function RiskPage() {
       </div>
 
       <div className="panel">
-        <div className="panel-title">Detail</div>
+        <div className="panel-title">Detail · {view === 'bench' ? 'versus benchmark' : 'on active weights'}</div>
+        {view === 'bench' && <p className="page-sub">Each holding against the whole benchmark. Asset TE: tracking
+          error of 100% in the asset. Standalone TE: weight × asset TE, the position as the only bet. Contribution
+          = standalone × correlation with the fund&apos;s active return (signed by the weight); it sums to the
+          tracking error, the standalone column does not.</p>}
         {loading ? <div className="loading">Loading…</div>
           : rows.length
             ? <DataTable columns={cols} rows={rows} initialSort={scenario ? 'scn_contribution' : 'contribution'}

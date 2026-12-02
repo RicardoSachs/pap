@@ -251,3 +251,44 @@
   .bm-alpha-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
 }
 .bm-roll-tools { flex-wrap: wrap; justify-content: flex-end; }
+
+/* ---- Factsheets · Builder ------------------------------------------------
+   Editor on the left (the sheet's blocks, then the catalog), the preview on
+   the right. One column under 1101px. */
+.fs-split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (min-width: 1101px) {
+  .fs-split { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+}
+.fs-split .panel { min-width: 0; }
+.fs-item { border: 1px solid var(--s4); border-radius: 10px; padding: 10px; margin-top: 10px; }
+.fs-item-head { display: flex; align-items: center; gap: 6px; }
+.fs-item-n { width: 22px; text-align: center; font-weight: 700; opacity: .7; }
+.fs-item-title { flex: 1; min-width: 0; }
+.fs-item-params { margin-top: 8px; gap: 10px; flex-wrap: wrap; }
+.fs-field-wide { flex: 1 1 100%; }
+.fs-textarea { width: 100%; resize: vertical; font-family: inherit; line-height: 1.4; }
+.fs-tag { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; opacity: .65;
+  border: 1px solid var(--s4); border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.fs-catalog-group { margin-top: 14px; }
+.fs-catalog-module { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; margin-bottom: 4px; }
+.fs-catalog-item { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 8px 0; border-top: 1px solid var(--s4); }
+.fs-catalog-item .btn { white-space: nowrap; }
+
+.fs-stale { opacity: .45; transition: opacity .15s; }
+.fs-sheet-head { border-bottom: 2px solid var(--brand); padding-bottom: 8px; margin-bottom: 14px; }
+.fs-sheet-name { font-size: 20px; font-weight: 700; }
+.fs-heading { font-size: 15px; margin: 22px 0 10px; padding-bottom: 4px; border-bottom: 1px solid var(--s4); }
+.fs-block { margin-bottom: 22px; }
+.fs-block-title { font-weight: 700; font-size: 13px; }
+.fs-block-sub { font-size: 11px; opacity: .7; margin-bottom: 6px; }
+.fs-text { margin: 6px 0 0; line-height: 1.5; white-space: pre-wrap; }
+.fs-note { font-size: 11px; opacity: .6; margin: 6px 0 0; }
+.fs-error { margin: 6px 0 0; padding: 8px 10px; border: 1px dashed var(--s4); border-radius: 8px; opacity: .8; }
+.fs-stats { display: flex; flex-wrap: wrap; gap: 10px 28px; margin-top: 6px; }
+.fs-stat-label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; opacity: .7; }
+.fs-stat-value { font-size: 20px; font-weight: 700; }
+.fs-page .table-wrap.fs-table { overflow-x: auto; }
+.fs-table th, .fs-table td { padding: 5px 7px; font-size: 12px; white-space: nowrap; }
+.fs-table .fs-left { text-align: left; }
+.fs-table tr.fs-bold td { font-weight: 700; }

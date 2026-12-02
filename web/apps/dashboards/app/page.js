@@ -86,6 +86,7 @@ const MODULES = [
   { key: 'benchmarks', name: 'Benchmarks', href: '/benchmarks/', status: 'Composite indices · versions', live: true },
   { key: 'tradebook', name: 'Tradebook', href: '/tradebook/', status: 'Operaciones de la mesa', live: true },
   { key: 'risk', name: 'Risk', href: '/risk/', status: 'Tracking error · what-if calculator', live: true },
+  { key: 'factsheets', name: 'Factsheets', href: '/factsheets/', status: 'Build a sheet from the platform · PDF', live: true },
 ];
 
 export default function Home() {

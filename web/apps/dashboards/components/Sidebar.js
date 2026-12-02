@@ -24,6 +24,7 @@ const ITEMS = [
   { href: '/benchmarks/', label: 'Benchmarks', icon: '◈' },
   { href: '/tradebook/', label: 'Tradebook', icon: '▤' },
   { href: '/risk/', label: 'Risk', icon: '△' },
+  { href: '/factsheets/', label: 'Factsheets', icon: '▧' },
   { href: '/status/', label: 'Status', icon: '●' },
 ];
 const SOON = [

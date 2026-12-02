@@ -11,6 +11,11 @@
 // asked again a moment after each change. A template stores the blocks and
 // their parameters, never the figures: the control date is chosen each
 // time the sheet is produced.
+//
+// The sheet is modular: a grid of six columns where each block takes a
+// third, a half, two thirds or the whole width (consecutive blocks share a
+// row while they fit) and a chart has a height. Blocks are reordered by
+// dragging their grip or with the arrows, and can be duplicated.
 // ---------------------------------------------------------------------------
 'use client';
 
@@ -19,10 +24,11 @@ import { apiGet, apiSend } from '../../lib/api';
 import { fDate, nInt } from '../../lib/spp';
 import Echo from '../../components/Echo';
 import SppSeg from '../../components/SppSeg';
-import { BlockView } from './blocks';
+import { BlockView, HEIGHT_LABELS, WIDTH_LABELS } from './blocks';
 import { downloadFactsheet } from './pdf';
 
-const EMPTY = { template_id: null, name: '', team: '', description: '', fund: null, blocks: [] };
+const EMPTY = { template_id: null, name: '', team: '', description: '', fund: null,
+  settings: { orientation: 'portrait' }, blocks: [] };
 let nextId = 1;
 const withIds = (blocks) => (blocks || []).map((b) => ({ ...b, params: { ...(b.params || {}) }, id: nextId++ }));
 
@@ -85,6 +91,9 @@ export default function FactsheetsPage() {
   const [echo, setEcho] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [making, setMaking] = useState(false);
+  // Reordering by drag: the block being dragged and the one it is over.
+  const [drag, setDrag] = useState(null);
+  const [over, setOver] = useState(null);
 
   const loadTemplates = () => apiGet('/api/factsheets')
     .then((j) => setTemplates(j.templates || [])).catch(() => setTemplates([]));
@@ -113,7 +122,21 @@ export default function FactsheetsPage() {
 
   const patch = (changes) => { setSheet((s) => ({ ...s, ...changes })); setEcho(''); setConfirmDelete(false); };
   const setBlocks = (fn) => patch({ blocks: fn(sheet.blocks) });
-  const addBlock = (spec) => setBlocks((bs) => [...bs, { id: nextId++, key: spec.key, title: '', params: {} }]);
+  const addBlock = (spec) => setBlocks((bs) => [...bs,
+    { id: nextId++, key: spec.key, title: '', params: {}, width: 'full', height: 'normal' }]);
+  const duplicateBlock = (i) => setBlocks((bs) => [...bs.slice(0, i + 1),
+    { ...bs[i], params: { ...bs[i].params }, id: nextId++ }, ...bs.slice(i + 1)]);
+  const dropOn = (i) => {
+    if (drag !== null && drag !== i) {
+      setBlocks((bs) => {
+        const out = [...bs];
+        const [moved] = out.splice(drag, 1);
+        out.splice(i, 0, moved);
+        return out;
+      });
+    }
+    setDrag(null); setOver(null);
+  };
   const editBlock = (id, changes) => setBlocks((bs) => bs.map((b) => (b.id === id ? { ...b, ...changes } : b)));
   const moveBlock = (i, step) => setBlocks((bs) => {
     const j = i + step;
@@ -127,11 +150,13 @@ export default function FactsheetsPage() {
     setEcho(''); setConfirmDelete(false);
     if (!id) { setSheet(EMPTY); return; }
     const t = templates.find((x) => String(x.template_id) === String(id));
-    if (t) setSheet({ ...t, blocks: withIds(t.blocks) });
+    if (t) setSheet({ ...t, settings: { ...EMPTY.settings, ...(t.settings || {}) }, blocks: withIds(t.blocks) });
   };
 
   // What the API is asked: the blocks as they are, without the local ids.
-  const payloadBlocks = sheet.blocks.map((b) => ({ key: b.key, title: b.title, params: b.params }));
+  const payloadBlocks = sheet.blocks.map((b) => ({
+    key: b.key, title: b.title, params: b.params, width: b.width || 'full', height: b.height || 'normal' }));
+  const orientation = sheet.settings?.orientation || 'portrait';
   const renderKey = JSON.stringify([fund, date, payloadBlocks]);
   useEffect(() => {
     if (!sheet.blocks.length) { setRendered(null); setRenderError(''); return undefined; }
@@ -149,14 +174,15 @@ export default function FactsheetsPage() {
     && rendered.blocks.every((b, i) => b.key === sheet.blocks[i].key);
 
   const save = async (asNew) => {
-    const body = { name: sheet.name, team: sheet.team, description: sheet.description, fund, blocks: payloadBlocks };
+    const body = { name: sheet.name, team: sheet.team, description: sheet.description, fund,
+      settings: { orientation }, blocks: payloadBlocks };
     const update = sheet.template_id && !asNew;
     const r = update
       ? await apiSend(`/api/factsheets/${sheet.template_id}`, 'PUT', body)
       : await apiSend('/api/factsheets', 'POST', body);
     if (!r.ok) { setEcho({ ok: false, text: r.data.detail }); return; }
     await loadTemplates();
-    setSheet({ ...r.data, blocks: withIds(r.data.blocks) });
+    setSheet({ ...r.data, settings: { ...EMPTY.settings, ...(r.data.settings || {}) }, blocks: withIds(r.data.blocks) });
     setEcho({ ok: true, text: `${r.data.name} saved: ${nInt(r.data.blocks.length)} block(s).` });
   };
   const remove = async () => {
@@ -170,7 +196,11 @@ export default function FactsheetsPage() {
   const download = async () => {
     setMaking(true);
     try {
-      const out = await downloadFactsheet({ sheet, rendered, cfg });
+      // The layout on paper is the one on screen now, even if it changed
+      // after the figures were last computed.
+      const laidOut = { ...rendered, blocks: rendered.blocks.map((b, i) => ({
+        ...b, width: sheet.blocks[i].width || 'full', height: sheet.blocks[i].height || 'normal' })) };
+      const out = await downloadFactsheet({ sheet, rendered: laidOut, cfg });
       setEcho({ ok: true, text: `PDF downloaded: ${nInt(out.pages)} page(s).` });
     } catch (e) {
       setEcho({ ok: false, text: `The PDF could not be built: ${e.message}` });
@@ -211,6 +241,9 @@ export default function FactsheetsPage() {
             <input id="fs-date" className="date-input" type="date" value={date || rendered?.control || ''}
               title="Every block is computed as of this date; empty follows the last close"
               onChange={(e) => setDate(e.target.value)} /></div>
+          <div className="field"><label>Page</label>
+            <SppSeg items={[['Portrait', 'portrait'], ['Landscape', 'landscape']]} value={orientation}
+              onChange={(o) => patch({ settings: { ...sheet.settings, orientation: o } })} /></div>
         </div>
         <div className="controls" style={{ marginTop: 10, alignItems: 'center' }}>
           <button type="button" className="btn primary" disabled={!sheet.name.trim() || !sheet.blocks.length}
@@ -239,11 +272,25 @@ export default function FactsheetsPage() {
             {!sheet.blocks.length && (
               <p className="page-sub dim">Empty. Add blocks from the catalog below; they print in this order.</p>
             )}
+            {sheet.blocks.length > 0 && (
+              <p className="page-sub dim">Drag a block by its grip to move it. Blocks narrower than the
+                sheet share a row with the next ones while they fit.</p>
+            )}
             {sheet.blocks.map((b, i) => {
               const spec = byKey[b.key];
               return (
-                <div key={b.id} className="fs-item">
+                <div key={b.id}
+                  className={`fs-item${drag === i ? ' fs-item-dragging' : ''}${over === i && drag !== null && drag !== i ? ' fs-item-over' : ''}`}
+                  onDragOver={(e) => { if (drag !== null) { e.preventDefault(); setOver(i); } }}
+                  onDrop={(e) => { e.preventDefault(); dropOn(i); }}>
                   <div className="fs-item-head">
+                    <span className="fs-grip" draggable title="Drag to reorder" aria-hidden="true"
+                      onDragStart={(e) => {
+                        setDrag(i);
+                        e.dataTransfer.effectAllowed = 'move';
+                        e.dataTransfer.setData('text/plain', String(i));
+                      }}
+                      onDragEnd={() => { setDrag(null); setOver(null); }}>⠿</span>
                     <span className="fs-item-n">{i + 1}</span>
                     <input className="date-input fs-item-title" value={b.title} aria-label={`Title of block ${i + 1}`}
                       placeholder={spec?.title || b.key} onChange={(e) => editBlock(b.id, { title: e.target.value })} />
@@ -252,9 +299,23 @@ export default function FactsheetsPage() {
                       onClick={() => moveBlock(i, -1)}>↑</button>
                     <button type="button" className="btn" disabled={i === sheet.blocks.length - 1}
                       aria-label={`Move block ${i + 1} down`} onClick={() => moveBlock(i, 1)}>↓</button>
+                    <button type="button" className="btn" aria-label={`Duplicate block ${i + 1}`}
+                      title="Duplicate this block" onClick={() => duplicateBlock(i)}>⧉</button>
                     <button type="button" className="btn danger" aria-label={`Remove block ${i + 1}`}
                       onClick={() => setBlocks((bs) => bs.filter((x) => x.id !== b.id))}>✕</button>
                   </div>
+                  {spec && spec.kind !== 'heading' && (
+                    <div className="controls fs-item-params">
+                      <div className="field"><label>Width</label>
+                        <SppSeg items={WIDTH_LABELS} value={b.width || 'full'}
+                          onChange={(w) => editBlock(b.id, { width: w })} /></div>
+                      {spec.kind === 'chart' && (
+                        <div className="field"><label>Height</label>
+                          <SppSeg items={HEIGHT_LABELS} value={b.height || 'normal'}
+                            onChange={(h) => editBlock(b.id, { height: h })} /></div>
+                      )}
+                    </div>
+                  )}
                   {spec?.params.length > 0 && (
                     <div className="controls fs-item-params">
                       {spec.params.map((p) => (
@@ -305,7 +366,17 @@ export default function FactsheetsPage() {
                       rendered.control ? `Control date ${fDate(rendered.control)}` : null].filter(Boolean).join(' · ')}
                   </div>
                 </div>
-                {rendered.blocks.map((b, i) => <BlockView key={sheet.blocks[i]?.id ?? i} block={b} cfg={cfg} />)}
+                <div className="fs-grid">
+                  {rendered.blocks.map((b, i) => {
+                    const mine = sheet.blocks[i] || {};
+                    const width = b.kind === 'heading' ? 'full' : (mine.width || b.width || 'full');
+                    return (
+                      <div key={mine.id ?? i} className={`fs-cell fs-w-${width}`}>
+                        <BlockView block={b} cfg={cfg} height={mine.height || b.height} />
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
         </div>

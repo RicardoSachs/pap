@@ -84,8 +84,33 @@ def test_a_template_keeps_only_what_its_blocks_take():
                    {"key": "text.note", "params": {"text": "Our view."}}]})
     assert (t["name"], t["team"], t["fund"]) == ("Fund 2 monthly", "Equities", 2)
     assert t["blocks"][0] == {"key": "bench.rolling_te", "title": "TE",
-                              "params": {"window": 40, "period": "1Y"}}
+                              "params": {"window": 40, "period": "1Y"},
+                              "width": "full", "height": "normal"}
     assert t["blocks"][1]["params"] == {"text": "Our view."}
+    assert t["settings"] == {"orientation": "portrait"}
+
+
+def test_a_template_keeps_the_layout_of_each_block_and_of_the_sheet():
+    t = fs.validate_template({
+        "name": "A", "settings": {"orientation": "landscape", "junk": 1},
+        "blocks": [{"key": "bench.rolling_alpha", "width": "two_thirds", "height": "tall"},
+                   {"key": "text.note", "width": "third", "params": {"text": "x"}},
+                   {"key": "text.heading", "width": "half"}]})
+    assert [(b["width"], b["height"]) for b in t["blocks"]] == [
+        ("two_thirds", "tall"), ("third", "normal"), ("full", "normal")]   # a heading spans the sheet
+    assert t["settings"] == {"orientation": "landscape"}
+
+
+def test_blocks_share_a_row_while_their_widths_fit_six_columns():
+    def b(key, width, kind="chart"):
+        return {"key": key, "width": width, "kind": kind}
+
+    rows = fs.rows_of([b("a", "half"), b("b", "half"), b("c", "two_thirds"), b("d", "half"),
+                       b("e", "third"), b("h", "third", "heading"), b("f", "third"),
+                       b("g", "third"), b("i", "third"), b("j", "nonsense")])
+    assert [[x["key"] for x in r] for r in rows] == [
+        ["a", "b"], ["c"], ["d", "e"], ["h"], ["f", "g", "i"], ["j"]]
+    assert fs.rows_of([]) == []
 
 
 @pytest.mark.parametrize("payload, message", [
@@ -96,6 +121,9 @@ def test_a_template_keeps_only_what_its_blocks_take():
     ({"name": "A", "blocks": [{"key": "text.note", "params": {"text": ["a"]}}]}, "plain value"),
     ({"name": "A", "blocks": [{"key": "text.note", "params": {"text": "x" * 4001}}]}, "too long"),
     ({"name": "A", "blocks": [{"key": "text.heading"}] * 41}, "at most"),
+    ({"name": "A", "blocks": [{"key": "text.note", "width": "quarter"}]}, "not a width"),
+    ({"name": "A", "blocks": [{"key": "spp.rank", "height": "huge"}]}, "not a height"),
+    ({"name": "A", "settings": {"orientation": "diagonal"}}, "orientation"),
 ])
 def test_a_bad_template_is_refused_naming_the_problem(payload, message):
     with pytest.raises(ValueError, match=message):
@@ -124,7 +152,7 @@ def no_database(monkeypatch):
 
 def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_database):
     out = fs.render({"fund": 2, "blocks": [
-        {"key": "spp.returns_absolute", "title": "Returns"},
+        {"key": "spp.returns_absolute", "title": "Returns", "width": "half", "height": "tall"},
         {"key": "bench.windows"},                      # no benchmark for the fund
         {"key": "gone.block"},                         # not in the catalog
         {"key": "text.note", "params": {"text": ""}},  # nothing written
@@ -134,6 +162,8 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     table, missing, gone, empty, heading = out["blocks"]
 
     assert table["kind"] == "table" and table["title"] == "Returns"
+    assert (table["width"], table["height"]) == ("half", "tall")
+    assert (missing["width"], missing["height"]) == ("full", "normal")
     assert [c["label"] for c in table["columns"]] == ["", "26/11", "YTD"]     # no level column
     assert [r["cells"][0] for r in table["rows"]] == ["HOUSE", "OTHER", "Index"]
     assert table["rows"][0] == {"cells": ["HOUSE", "+12.0", "+6.10%"],
@@ -145,7 +175,8 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     assert missing["title"] == "Benchmark performance windows"
     assert gone["kind"] == "error" and "not in the catalog" in gone["error"]
     assert empty["kind"] == "error"
-    assert heading == {"key": "text.heading", "title": "Section heading", "kind": "heading", "text": "Risk"}
+    assert heading == {"key": "text.heading", "title": "Section heading", "kind": "heading",
+                       "text": "Risk", "width": "full", "height": "normal"}
 
 
 def test_a_period_starts_at_the_close_the_return_tables_use_as_base(no_database, monkeypatch):

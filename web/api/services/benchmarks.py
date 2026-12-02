@@ -486,18 +486,25 @@ def _fund_levels(prices: pd.DataFrame, tail: dict, date_from=None, date_to=None)
     return pd.Series(levels, dtype=float).sort_index()
 
 
-def _control(conn, series_id: int, dates: list):
-    """The control date: the last of `dates` (the fund's grid) the index
-    has reached. With an index that has no level at all it is the last
-    fund date, so the fund's own row still prints."""
+def _control(conn, series_id: int, dates: list, day=None):
+    """The control date: the last of `dates` (the fund's grid) on or
+    before `day` that the index has reached; the latest such date when
+    no day is given. With an index that has no level at all it is the
+    last fund date on or before `day`, so the fund's own row still
+    prints. None when nothing precedes `day`."""
+    asked = spp._control_date(dates, day)
+    if asked is None:
+        return None
     cur = conn.cursor()
     cur.execute("SELECT MAX(date) AS last FROM fact_prices WHERE series_id = %s", (series_id,))
     last = cur.fetchone()["last"]
-    return (spp._control_date(dates, last) if last else None) or dates[-1]
+    return (spp._control_date(dates, min(asked, last)) if last else None) or asked
 
 
-def windows(procode: str) -> dict | None:
-    """Return windows of one benchmark; None when it does not exist."""
+def windows(procode: str, day=None) -> dict | None:
+    """Return windows of one benchmark at a control date (the last close
+    on or before `day` that the index has reached; the latest one when
+    none is given). None when the benchmark does not exist."""
     with get_connection() as conn:
         bench = definitions.benchmark_by_procode(conn, procode)
         if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:
@@ -521,7 +528,10 @@ def windows(procode: str) -> dict | None:
             dates = _own_dates(conn, bench["series_id"])
         if not dates:
             return empty
-        ref = spp.reference_dates(dates, _control(conn, bench["series_id"], dates))
+        control = _control(conn, bench["series_id"], dates, day)
+        if control is None:
+            return empty
+        ref = spp.reference_dates(dates, control)
         stored = spp._levels_at_or_before(conn, [bench["series_id"]], ref.values())
         lv = stored.get(bench["series_id"], {})
 

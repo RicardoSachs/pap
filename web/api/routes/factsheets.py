@@ -23,6 +23,9 @@ class BlockIn(BaseModel):
     key: str
     title: str = ""
     params: dict = {}
+    # Layout: a width of the six-column grid and, for a chart, a height.
+    width: str = "full"
+    height: str = "normal"
 
 
 class TemplateIn(BaseModel):
@@ -30,6 +33,7 @@ class TemplateIn(BaseModel):
     team: str = ""
     description: str = ""
     fund: int | None = None
+    settings: dict = {}
     blocks: list[BlockIn] = []
 
 
@@ -46,7 +50,9 @@ def _not_found(template_id: int) -> HTTPException:
 @router.get("/catalog")
 def get_catalog() -> dict:
     """Every block a sheet can hold, with the parameters each one takes."""
-    return {"blocks": svc.catalog(), "periods": list(svc.PERIODS)}
+    return {"blocks": svc.catalog(), "periods": list(svc.PERIODS),
+            "widths": svc.WIDTHS, "heights": list(svc.HEIGHTS),
+            "orientations": list(svc.ORIENTATIONS)}
 
 
 @router.post("/render")

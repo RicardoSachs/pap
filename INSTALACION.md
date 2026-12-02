@@ -321,7 +321,7 @@ que aquí no hace falta).
 | El scheduler se cierra al arrancar con "is assigned to this machine ... but scraper_enabled is false here" | `SCHEDULER_JOBS` le asigna un trabajo para el que no tiene la capacidad: falta `SCRAPER_ENABLED=true` (o `BLOOMBERG_ENABLED=true` para los de Bloomberg). |
 | Al registrar un valor: `No series registered for ...` | La base es nueva o se actualizó sin correr **`scripts\Crear base.bat`**, que registra las series del SPP. Córrelo y reinicia el tablero. |
 | La página se ve vieja tras actualizar el proyecto | Ctrl+F5 una vez. (La API ya pide revalidar el HTML; solo pasa si el navegador guardó algo de antes de esta versión.) |
-| Tras actualizar, el tablero sigue con el comportamiento viejo o da 404 en alguna acción | El tablero que estaba abierto sigue corriendo el código anterior: `Tablero SPP.bat` no reemplaza uno que ya responde. Cierra su ventana y vuelve a lanzarlo. |
+| Tras actualizar, el tablero sigue con el comportamiento viejo o da 404 en alguna acción | El tablero que estaba abierto sigue corriendo el código anterior: `Tablero SPP.bat` no reemplaza uno que ya responde. Doble clic en **`Reiniciar tablero.bat`**, que lo cierra y lo vuelve a abrir (o cierra su ventana y lánzalo de nuevo). |
 
 ## Actualizar el proyecto más adelante
 

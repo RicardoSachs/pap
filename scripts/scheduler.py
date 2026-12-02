@@ -38,6 +38,7 @@
 #
 # Daily chain (see schedules.yaml for the windows):
 #   acquire_sbs -> ingest_sbs (when the files are on the share) ->
+#   acquire_lva (morning slots until the prev Lima day is loaded) ->
 #   positions_fms (when every fund has a CierreIDI) ->
 #   acquire_spp (afternoon slots until the book holds t-2) ->
 #   prices_bloomberg (16:30 America/New_York, DST-proof) ->
@@ -381,6 +382,17 @@ def job_acquire_spp() -> Optional[date]:
     return run_scheduled()
 
 
+def job_acquire_lva() -> Optional[date]:
+    """LVA fixed income indices for the previous Lima business day:
+    scrape the portal when the day's file is not on disk yet, then load
+    it. A polling job with no source gate (the scrape is the probe);
+    run_scheduled returns None while LVA has not published."""
+    from src.pipelines.prices.lva.run import run_scheduled
+
+    logger.info("--- job: acquire lva ---")
+    return run_scheduled()
+
+
 def job_ingest_sbs() -> date:
     """Runs every SBS price sub-pipeline (shared registry, includes
     dividendos) for the previous reporting day. Each sub-pipeline
@@ -470,7 +482,8 @@ JOBS: dict[str, tuple[Callable, str, Optional[Callable[[], bool]], Optional[Call
     "dim_enrichment":   (job_dim_enrichment,   "Bloomberg dim enrichment", None,             bloomberg_enabled),
     "acquire_sbs":      (job_acquire_sbs,      "SBS daily acquisition",    None,             scraper_enabled),
     "acquire_spp":      (job_acquire_spp,      "SPP valor cuota scrape",   None,             scraper_enabled),
-    "ingest_sbs":       (job_ingest_sbs,       "SBS ingestion",            _sbs_files_ready, None),
+    "acquire_lva":      (job_acquire_lva,      "LVA indices scrape + load", None,            scraper_enabled),
+    "ingest_sbs":       (job_ingest_sbs,      "SBS ingestion",            _sbs_files_ready, None),
     "positions_fms":    (job_positions_fms,    "FMS daily positions",      _fms_closed,      fms_enabled),
 }
 

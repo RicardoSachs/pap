@@ -1,4 +1,4 @@
--- 51_benchmark_constituent_fx_divisor.sql
+-- 53_benchmark_constituent_fx_divisor.sql
 -- ---------------------------------------------------------------
 -- Adds fx_divisor_series_id to benchmark_constituent.
 --

@@ -1,10 +1,20 @@
 # src/pipelines/analytics/tracking_error/run.py
 # ---------------------------------------------------------------
-# Entry point of the ex-ante tracking error of a fund against a
-# benchmark on one date. Computed on demand, nothing is stored.
+# Entry points of the ex-ante tracking error of a fund against a
+# benchmark.
 #
-#   run()      opens the connection, reads (data.py), calls compute()
-#   compute()  pure: weights + prices -> TE. Tests drive it directly.
+#   run()         one date, computed on demand, nothing stored
+#   run_series()  the rolling history: for each date of a cadence, the
+#                 weights OF THAT DATE against the covariance of the
+#                 window ENDING on it; stored in fact_tracking_error
+#   load()        reads everything several dates need in ONE pass
+#                 (weights per date, prices and FX for the whole span)
+#   evaluate()    one date out of loaded inputs, optionally with weight
+#                 changes on top (the what-if calculator of the Risk page)
+#   compute()     pure: weights + prices -> TE. Tests drive it directly.
+#
+# The history recomputes the backfill (tiers, buckets, betas) per date
+# from that date's window, so no date uses returns from its future.
 #
 # Method (docs/TRACKING_ERROR_INPUTS.md has the input runbook):
 #   - daily log returns on the SBS reporting-day grid, window_days
@@ -39,6 +49,7 @@ logger = logging.getLogger(__name__)
 
 FX_SHIFT_DAYS = 0
 WINDOW_DAYS = 756
+FREQUENCIES = ("daily", "weekly", "monthly")
 
 
 def _returns(prices: pd.DataFrame, grid) -> pd.DataFrame:
@@ -122,6 +133,122 @@ def _grid(as_of: date, window_days: int) -> list[date]:
     return reporting_days_in_range(start, as_of)[-(window_days + 1):]
 
 
+def cadence(dates: list[date], freq: str) -> list[date]:
+    """The last of `dates` (ascending) in each ISO week or month; all for daily."""
+    if freq not in FREQUENCIES:
+        raise ValueError(f"Unknown frequency {freq!r}; one of {', '.join(FREQUENCIES)}.")
+    if freq == "daily":
+        return list(dates)
+    if freq == "weekly":
+        period = lambda d: d.isocalendar()[:2]
+    else:
+        period = lambda d: (d.year, d.month)
+    return sorted({period(d): d for d in dates}.values())
+
+
+def _add(conn, inputs: dict, legs: dict, meta: dict) -> None:
+    """Series, prices and labels of more assets into loaded inputs."""
+    # A held entity keeps the series the holdings rule picked.
+    series = {**legs, **data.select_series(conn, meta)}
+    fx_ids = sorted({int(s["fx"][1:]) for s in series.values()
+                     if s["fx"] and s["fx"].startswith("S")})
+    px = data.prices(
+        conn,
+        [s["series_id"] for s in series.values() if s["adjusted"]],
+        [s["series_id"] for s in series.values() if not s["adjusted"]] + fx_ids,
+        inputs["start"], inputs["end"])
+    assets = {k: px[s["series_id"]] for k, s in series.items()
+              if s["series_id"] in px and k not in inputs["asset_prices"]}
+    fx = {f"S{sid}": px[sid] for sid in fx_ids
+          if sid in px and f"S{sid}" not in inputs["fx_prices"]}
+    # concat, not column assignment: that would drop the dates the frame lacks.
+    inputs["asset_prices"] = pd.concat([inputs["asset_prices"], pd.DataFrame(assets)], axis=1)
+    inputs["fx_prices"] = pd.concat([inputs["fx_prices"], pd.DataFrame(fx)], axis=1)
+    inputs["series"].update(series)
+    inputs["meta"].update(meta)
+    inputs["labels"].update(data.names(conn, [int(k) for k in set(series) | set(meta)]))
+
+
+def load(conn, port: dict, bench: dict, dates: list[date],
+         window_days: int = WINDOW_DAYS) -> dict:
+    """
+    Everything evaluate() needs for `dates`, read once: the weights of
+    each date and one price / FX frame from the start of the earliest
+    window to the last date. port / bench are data.portfolio_row rows.
+    """
+    weights, meta, legs = {}, {}, {}
+    for d in dates:
+        w_port, m = data.portfolio_weights(conn, port, d)
+        w_bench, leg = data.benchmark_weights(conn, bench["portfolio_id"], d)
+        weights[d] = (w_port, w_bench)
+        meta.update(m)
+        legs.update(leg)
+    start = _grid(min(dates), window_days)[0] - timedelta(days=10)
+    fx_prices, fx_sources = data.fx_mid(conn, start, max(dates))
+    inputs = {
+        "port": port, "bench": bench, "window_days": window_days,
+        "start": start, "end": max(dates), "weights": weights,
+        "asset_prices": pd.DataFrame(), "fx_prices": fx_prices, "fx_sources": fx_sources,
+        "series": {}, "meta": {}, "labels": {},
+    }
+    _add(conn, inputs, legs, meta)
+    return inputs
+
+
+def add_assets(conn, inputs: dict, entity_ids: list[int]) -> None:
+    """
+    Makes securities the fund does not hold available to evaluate()
+    (the calculator buys them): their meta, series and prices join the
+    loaded inputs. Already-known entities are skipped.
+    """
+    new = [e for e in entity_ids
+           if str(e) not in inputs["series"] and str(e) not in inputs["meta"]]
+    if not new:
+        return
+    meta = data.security_meta(conn, new)
+    missing = [e for e in new if str(e) not in meta]
+    if missing:
+        raise ValueError(f"Unknown entity_id: {', '.join(map(str, missing))}.")
+    _add(conn, inputs, {}, meta)
+
+
+def evaluate(
+    inputs: dict,
+    as_of: date,
+    halflife_days: float | None = None,
+    currency: str = data.BASE,
+    deltas: dict | None = None,
+) -> dict:
+    """
+    compute() for one date of loaded inputs, labelled. `deltas` is
+    {asset key: weight change} added to the fund's weights of that date
+    - a trade is two entries, the asset and whatever funds it.
+    """
+    w_port, w_bench = inputs["weights"][as_of]
+    if deltas:
+        w_port = dict(w_port)
+        for key, delta in deltas.items():
+            w_port[key] = w_port.get(key, 0.0) + float(delta)
+
+    result = compute(
+        w_port, w_bench, inputs["asset_prices"], inputs["fx_prices"],
+        asset_fx={k: s["fx"] for k, s in inputs["series"].items()},
+        buckets={k: f"{m['ind_clase']}_{m['currency']}" for k, m in inputs["meta"].items()},
+        grid=_grid(as_of, inputs["window_days"]),
+        halflife_days=halflife_days, currency=currency.upper())
+
+    detail, labels = result["detail"], inputs["labels"]
+    detail.insert(0, "name", [labels.get(k, {}).get("name", k) for k in detail.index])
+    detail.insert(1, "procode", [labels.get(k, {}).get("procode", k) for k in detail.index])
+    result.update(
+        portfolio=inputs["port"]["procode"], benchmark=inputs["bench"]["procode"],
+        as_of=as_of, currency=currency.upper(), fx_sources=inputs["fx_sources"],
+        # Forward legs net to zero, so the portfolio sum is NAV coverage.
+        w_port_sum=float(detail["w_port"].sum()),
+        w_bench_sum=float(detail["w_bench"].sum()))
+    return result
+
+
 def run(
     portfolio: str,
     benchmark: str,
@@ -133,53 +260,72 @@ def run(
     """
     Ex-ante tracking error of fund `portfolio` against `benchmark`
     (both dim_portfolio procodes) with the weights of `as_of`. Returns
-    compute()'s dict plus labels, the weight sums and the FX sources.
+    compute()'s dict plus labels, the weight sums, the FX sources and
+    the price frames read.
     """
-    grid = _grid(as_of, window_days)
-    start = grid[0] - timedelta(days=10)
-
     with get_connection() as conn:
         port = data.portfolio_row(conn, portfolio, benchmark=False)
         bench = data.portfolio_row(conn, benchmark, benchmark=True)
-        w_port, meta = data.portfolio_weights(conn, port, as_of)
-        w_bench, legs = data.benchmark_weights(conn, bench["portfolio_id"], as_of)
-        # A held entity keeps the series the holdings rule picked.
-        series = {**legs, **data.select_series(conn, meta)}
-        fx_ids = sorted({int(s["fx"][1:]) for s in series.values()
-                         if s["fx"] and s["fx"].startswith("S")})
-        px = data.prices(
-            conn,
-            [s["series_id"] for s in series.values() if s["adjusted"]],
-            [s["series_id"] for s in series.values() if not s["adjusted"]] + fx_ids,
-            start, as_of)
-        fx_prices, fx_sources = data.fx_mid(conn, start, as_of)
-        labels = data.names(
-            conn, [int(k) for k in set(w_port) | set(w_bench) if k.isdigit()])
+        inputs = load(conn, port, bench, [as_of], window_days)
 
-    asset_prices = pd.DataFrame(
-        {k: px[s["series_id"]] for k, s in series.items() if s["series_id"] in px})
-    for sid in fx_ids:
-        if sid in px:
-            fx_prices[f"S{sid}"] = px[sid]
-
-    result = compute(
-        w_port, w_bench, asset_prices, fx_prices,
-        asset_fx={k: s["fx"] for k, s in series.items()},
-        buckets={k: f"{m['ind_clase']}_{m['currency']}" for k, m in meta.items()},
-        grid=grid, halflife_days=halflife_days, currency=currency.upper())
-
-    detail = result["detail"]
-    detail.insert(0, "name", [labels.get(k, {}).get("name", k) for k in detail.index])
-    detail.insert(1, "procode", [labels.get(k, {}).get("procode", k) for k in detail.index])
-    result.update(
-        asset_prices=asset_prices, fx_prices=fx_prices,
-        portfolio=portfolio, benchmark=benchmark, as_of=as_of, currency=currency.upper(),
-        fx_sources=fx_sources,
-        # Forward legs net to zero, so the portfolio sum is NAV coverage.
-        w_port_sum=float(detail["w_port"].sum()),
-        w_bench_sum=float(detail["w_bench"].sum()))
+    result = evaluate(inputs, as_of, halflife_days, currency)
+    result.update(asset_prices=inputs["asset_prices"], fx_prices=inputs["fx_prices"])
     logger.info(
         f"{portfolio} vs {benchmark} {as_of}: TE {result['te']:.4%} "
         f"(zero-vol short names {result['te_zero_vol']:.4%}), "
-        f"{len(detail)} assets, {result['n_days']} days")
+        f"{len(result['detail'])} assets, {result['n_days']} days")
     return result
+
+
+def run_series(
+    portfolio: str,
+    benchmark: str,
+    start: date,
+    end: date,
+    freq: str = "weekly",
+    window_days: int = WINDOW_DAYS,
+    halflife_days: float | None = None,
+) -> list[dict]:
+    """
+    Rolling ex-ante tracking error over [start, end] at a cadence
+    (daily | weekly | monthly: the last date of each period on which
+    both the fund and the benchmark have holdings), upserted into
+    fact_tracking_error. Returns the stored rows.
+    """
+    with get_connection() as conn:
+        port = data.portfolio_row(conn, portfolio, benchmark=False)
+        bench = data.portfolio_row(conn, benchmark, benchmark=True)
+        dates = cadence(
+            data.common_dates(conn, port, bench["portfolio_id"], start, end), freq)
+        if not dates:
+            raise ValueError(
+                f"{portfolio} vs {benchmark}: no date in {start}..{end} has both "
+                f"fund positions and materialized benchmark holdings.")
+        logger.info(f"{portfolio} vs {benchmark}: {len(dates)} {freq} dates "
+                    f"{dates[0]}..{dates[-1]}, reading inputs")
+        inputs = load(conn, port, bench, dates, window_days)
+
+    # ponytail: prices -> returns and the backfill are redone per date
+    # (about a second each). Build the return matrix once and slice it
+    # if a daily history over years becomes routine.
+    rows = []
+    for i, d in enumerate(dates, 1):
+        res = evaluate(inputs, d, halflife_days)
+        detail = res["detail"]
+        gross = float(detail["active"].abs().sum())
+        full = float(detail.loc[detail["tier"] == "full", "active"].abs().sum())
+        rows.append({
+            "portfolio_id": port["portfolio_id"],
+            "benchmark_portfolio_id": bench["portfolio_id"],
+            "date": d, "window_days": window_days, "halflife_days": halflife_days or 0,
+            "te": res["te"], "te_zero_vol": res["te_zero_vol"],
+            "coverage": full / gross if gross else None,
+            "w_port_sum": res["w_port_sum"], "n_assets": len(detail),
+        })
+        if i % 10 == 0 or i == len(dates):
+            logger.info(f"{i}/{len(dates)} {d}: TE {res['te']:.4%}")
+
+    with get_connection() as conn:
+        data.store_series(conn, rows)
+    logger.info(f"{portfolio} vs {benchmark}: {len(rows)} rows stored in fact_tracking_error")
+    return rows

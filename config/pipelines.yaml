@@ -26,6 +26,17 @@ pipelines:
           - FUND_GEO_FOCUS
           - FUND_OBJECTIVE_LONG
   prices:
+    lva:
+      # The LVA indices that get series (entity LVA_<ticker>, fields
+      # PX_LAST / YTM / DURATION / PX_CLEAN_PCT, source 'lva'). The portal
+      # lists every index LVA calculates; the whole table is staged, only
+      # these reach fact_prices. After adding one, load its history with
+      #   python scripts/run_lva.py --start <first date on disk>
+      tickers:
+        - LKPGBA0
+        - LKPCBA0
+        - LKPCGA1
+        - LKPCGA2
     sbs:
       discovery:
         # SBS tipo_instrumento values Bloomberg does not cover. Discovery

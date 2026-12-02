@@ -293,3 +293,104 @@ def names(conn, entity_ids: list[int]) -> dict:
         """, (list(entity_ids),))
     return {str(r["entity_id"]): {"name": r["name"], "procode": r["procode"]}
             for r in cur.fetchall()}
+
+
+def security_meta(conn, entity_ids: list[int]) -> dict:
+    """
+    portfolio_weights-style meta for securities NOT held by the fund
+    (the what-if calculator adds them): currency and ind_clase from the
+    last time any fund held the entity, else dim_security.currency and
+    no class - such a name has no bucket and leans on its own history.
+    """
+    if not entity_ids:
+        return {}
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT e.entity_id,
+               COALESCE(h.codigo_iso_moneda, ds.currency, %s) AS currency,
+               h.ind_clase
+        FROM dim_entity e
+        LEFT JOIN dim_security ds ON ds.entity_id = e.entity_id
+        LEFT JOIN LATERAL (
+            SELECT s.codigo_iso_moneda, s.ind_clase
+            FROM fact_positions_securities s
+            WHERE s.security_entity_id = e.entity_id
+            ORDER BY s.date DESC LIMIT 1
+        ) h ON TRUE
+        WHERE e.entity_id = ANY(%s)
+        """, (BASE, list(entity_ids)))
+    return {str(r["entity_id"]): {"entity_id": r["entity_id"],
+                                  "currency": r["currency"].strip().upper(),
+                                  "ind_clase": r["ind_clase"]}
+            for r in cur.fetchall()}
+
+
+# ---- History (fact_tracking_error) ---------------------------------
+
+def common_dates(conn, port: dict, benchmark_id: int,
+                 start: date | None, end: date) -> list[date]:
+    """
+    Dates in [start, end] on which BOTH sides exist: the fund has a
+    valuation (so positions and weights) and the benchmark has
+    materialized holdings. Ascending.
+    """
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT v.date
+        FROM fact_portfolio_valuation v
+        WHERE v.portfolio_id = %(pid)s AND v.source = %(source)s
+          AND v.date <= %(end)s
+          AND (%(start)s::date IS NULL OR v.date >= %(start)s::date)
+          AND EXISTS (SELECT 1 FROM fact_positions_model m
+                      WHERE m.portfolio_id = %(bid)s AND m.date = v.date)
+        ORDER BY v.date
+        """, {"pid": port["portfolio_id"], "source": port["source"],
+              "bid": benchmark_id, "start": start, "end": end})
+    return [r["date"] for r in cur.fetchall()]
+
+
+UPSERT_TE = """
+    INSERT INTO fact_tracking_error
+        (portfolio_id, benchmark_portfolio_id, date, window_days, halflife_days,
+         te, te_zero_vol, coverage, w_port_sum, n_assets)
+    VALUES (%(portfolio_id)s, %(benchmark_portfolio_id)s, %(date)s, %(window_days)s,
+            %(halflife_days)s, %(te)s, %(te_zero_vol)s, %(coverage)s,
+            %(w_port_sum)s, %(n_assets)s)
+    ON CONFLICT (portfolio_id, benchmark_portfolio_id, date, window_days, halflife_days)
+    DO UPDATE SET
+        te = EXCLUDED.te,
+        te_zero_vol = EXCLUDED.te_zero_vol,
+        coverage = EXCLUDED.coverage,
+        w_port_sum = EXCLUDED.w_port_sum,
+        n_assets = EXCLUDED.n_assets,
+        loaded_at = CURRENT_TIMESTAMP
+"""
+
+
+def store_series(conn, rows: list[dict]) -> int:
+    """Upserts run_series rows, one by one (project insert pattern)."""
+    cur = conn.cursor()
+    for row in rows:
+        cur.execute(UPSERT_TE, row)
+    return len(rows)
+
+
+def read_series(conn, portfolio_id: int, benchmark_id: int, window_days: int,
+                halflife_days: float, start: date | None = None,
+                end: date | None = None) -> list[dict]:
+    """The stored history of one pair and estimator, ascending by date."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT date, te, te_zero_vol, coverage, w_port_sum, n_assets
+        FROM fact_tracking_error
+        WHERE portfolio_id = %(pid)s AND benchmark_portfolio_id = %(bid)s
+          AND window_days = %(window)s AND halflife_days = %(halflife)s
+          AND (%(start)s::date IS NULL OR date >= %(start)s::date)
+          AND (%(end)s::date IS NULL OR date <= %(end)s::date)
+        ORDER BY date
+        """, {"pid": portfolio_id, "bid": benchmark_id, "window": window_days,
+              "halflife": halflife_days or 0, "start": start, "end": end})
+    return cur.fetchall()

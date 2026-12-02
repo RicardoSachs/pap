@@ -79,7 +79,7 @@ def main() -> None:
     
     logger.info(
         f'All files ready. Run ingestion with: '
-        f'python scripts/run_prices.py'
+        f'python scripts/run_lva.py'
     )
 
 if __name__ == "__main__":

@@ -23,11 +23,11 @@ const ITEMS = [
   { href: '/spp/', label: 'SPP Unit Value', icon: '◷' },
   { href: '/benchmarks/', label: 'Benchmarks', icon: '◈' },
   { href: '/tradebook/', label: 'Tradebook', icon: '▤' },
+  { href: '/risk/', label: 'Risk', icon: '△' },
   { href: '/status/', label: 'Status', icon: '●' },
 ];
 const SOON = [
   { label: 'Attribution', icon: '⊞' },
-  { label: 'Risk', icon: '△' },
 ];
 
 export default function Sidebar({ expanded, onToggle }) {

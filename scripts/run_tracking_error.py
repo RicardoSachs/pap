@@ -9,6 +9,14 @@
 #   python scripts/run_tracking_error.py ... --window-days 504 --top 30
 #   python scripts/run_tracking_error.py ... --dump out/te_2026-11-20
 #
+#   # history: rolling ex-ante TE, stored in fact_tracking_error
+#   python scripts/run_tracking_error.py --portfolio FONDO2 --benchmark SPP_BENCH_F2 \
+#       --from 2025-01-01 --to 2026-11-20 --freq weekly --halflife-days 126
+#
+# --from/--to switches to the history: one TE per date of the cadence
+# (daily | weekly | monthly), each with the weights of that date and
+# the window ending on it, upserted into fact_tracking_error.
+#
 # --dump writes the inputs and intermediate matrices as CSV (prices,
 # FX, returns before and after the backfill, covariance, per-asset
 # detail) so the number can be recomputed by hand; see _dump.
@@ -27,7 +35,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.pipelines.analytics.tracking_error.run import WINDOW_DAYS, run
+from src.pipelines.analytics.tracking_error.run import (
+    FREQUENCIES, WINDOW_DAYS, run, run_series,
+)
 from src.shared.logging import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -38,8 +48,14 @@ def main() -> None:
         description="Ex-ante tracking error of a fund against a benchmark.")
     parser.add_argument("--portfolio", required=True, help="fund procode (dim_portfolio)")
     parser.add_argument("--benchmark", required=True, help="benchmark procode (dim_portfolio)")
-    parser.add_argument("--date", required=True, type=date.fromisoformat,
+    parser.add_argument("--date", type=date.fromisoformat,
                         help="as-of date of the weights (YYYY-MM-DD)")
+    parser.add_argument("--from", type=date.fromisoformat, dest="date_from",
+                        help="history: first date (with --to)")
+    parser.add_argument("--to", type=date.fromisoformat, dest="date_to",
+                        help="history: last date")
+    parser.add_argument("--freq", default="weekly", choices=FREQUENCIES,
+                        help="history cadence (default weekly)")
     parser.add_argument("--window-days", type=int, default=WINDOW_DAYS, dest="window_days",
                         help=f"daily observations in the covariance (default {WINDOW_DAYS})")
     parser.add_argument("--halflife-days", type=float, default=None, dest="halflife_days",
@@ -49,8 +65,25 @@ def main() -> None:
     parser.add_argument("--dump", metavar="DIR",
                         help="write the inputs and intermediate matrices as CSV into DIR")
     args = parser.parse_args()
+    history = args.date_from is not None or args.date_to is not None
+    if history and (args.date_from is None or args.date_to is None or args.date):
+        parser.error("history needs both --from and --to, and no --date.")
+    if not history and args.date is None:
+        parser.error("give --date, or --from and --to for the history.")
 
     setup_logging("run_tracking_error")
+
+    if history:
+        rows = run_series(args.portfolio, args.benchmark, args.date_from, args.date_to,
+                          freq=args.freq, window_days=args.window_days,
+                          halflife_days=args.halflife_days)
+        print(f"\n{args.portfolio} vs {args.benchmark} | {args.freq} | {len(rows)} dates stored")
+        print(f"{'date':<12}{'TE':>9}{'zero-vol':>10}{'coverage':>10}{'assets':>8}")
+        for r in rows:
+            coverage = "" if r["coverage"] is None else f"{r['coverage']:.1%}"
+            print(f"{r['date']!s:<12}{r['te']:>9.3%}{r['te_zero_vol']:>10.3%}"
+                  f"{coverage:>10}{r['n_assets']:>8}")
+        return
 
     res = run(args.portfolio, args.benchmark, args.date,
               window_days=args.window_days, halflife_days=args.halflife_days,

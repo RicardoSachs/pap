@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from web.api.routes import (benchmarks, contribution, formats, portfolios,
-                            positions, prices, securities, spp, spp_write,
+                            positions, prices, risk, securities, spp, spp_write,
                             status, tasks, tradebook)
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -50,6 +50,7 @@ app.include_router(spp.router)
 app.include_router(spp_write.router)
 app.include_router(benchmarks.router)
 app.include_router(tradebook.router)
+app.include_router(risk.router)
 app.include_router(formats.router)
 app.include_router(tasks.router)
 app.include_router(status.router)

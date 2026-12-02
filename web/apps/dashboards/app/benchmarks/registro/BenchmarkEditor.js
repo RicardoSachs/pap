@@ -71,6 +71,88 @@ export const conversionOf = (c) => (
   (c.fx_series_id ? ` × ${c.fx_procode || 'FX'}` : '')
   + (c.fx_divisor_series_id ? ` ÷ ${c.fx_divisor_procode || 'FX'}` : ''));
 
+const px = (v) => (v == null ? '—'
+  : v.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 4 }));
+
+// The basket in the editor, priced before it is saved: the series it
+// draws from with their conversions, then the index they chain into, day
+// by day. Each constituent cell is the converted price over how it was
+// reached (raw price and factor) and its weight that day.
+function BasketPreview({ preview, empty }) {
+  return (
+    <div className="bm-preview">
+      <div className="panel-title">Basket preview</div>
+      {empty ? (
+        <p className="page-sub dim">Add series to the basket to see them here, with their
+          conversions and the index they build.</p>
+      ) : !preview ? <div className="loading">Loading…</div> : (
+        <>
+          <p className="page-sub">Not saved. The series in the editor and what each one is
+            converted with.</p>
+          <table className="spp-report bm-preview-series"><tbody>
+            {preview.constituents.map((c) => (
+              <tr key={c.series_id}>
+                <td><span className="mono">{c.label}</span>
+                  <span className="dim"> · {c.field} · {c.source}</span>
+                  <div className={c.fx_procode || c.fx_divisor_procode ? '' : 'dim'}>
+                    {c.fx_procode || c.fx_divisor_procode
+                      ? <>price{c.fx_procode ? <> × <span className="mono">{c.fx_procode}</span></> : null}
+                        {c.fx_divisor_procode ? <> ÷ <span className="mono">{c.fx_divisor_procode}</span></> : null}</>
+                      : 'no conversion'}
+                  </div></td>
+                <td className={`num ${c.converted_points ? 'dim' : 'neg'}`}>
+                  {c.converted_points
+                    ? <>{fDate(c.from)} – {fDate(c.to)}<br />{nInt(c.converted_points)} converted prices</>
+                    : (c.points ? 'the conversion has no data' : 'no prices yet')}</td>
+              </tr>
+            ))}
+          </tbody></table>
+
+          <div className="panel-title" style={{ marginTop: 14, fontSize: 13 }}>Index construction</div>
+          {preview.problem ? <p className="page-sub neg">{preview.problem}</p> : (
+            <>
+              <p className="page-sub">Struck at 100 on {fDate(preview.start)} with the weights above,
+                then held: {nInt(preview.dates)} dates to {fDate(preview.end)}, the last {preview.rows.length} shown.
+                {preview.weights_ok ? '' : ' The weights do not sum to 1 or 100 yet: shown in proportion.'}</p>
+              <div className="table-wrap bm-preview-table">
+                <table>
+                  <thead><tr><th className="bm-name">Date</th>
+                    {preview.constituents.map((c) => <th key={c.series_id}>{c.label}</th>)}
+                    <th>Index</th><th>Daily</th></tr></thead>
+                  <tbody>
+                    {preview.rows.map((r) => (
+                      <tr key={r.date}>
+                        <td className="bm-name">{fDate(r.date)}</td>
+                        {r.legs.map((l, i) => (
+                          <td key={preview.constituents[i].series_id} className="num">
+                            {px(l.converted)}
+                            <div className="dim">
+                              {l.factor != null && Math.abs(l.factor - 1) > 1e-12
+                                ? `${px(l.raw)} × ${px(l.factor)} · ` : ''}
+                              {(l.weight * 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%
+                            </div></td>
+                        ))}
+                        <td className="num"><b>{px(r.level)}</b></td>
+                        <td className={`num ${r.change == null ? 'dim' : (r.change > 0 ? 'pos' : r.change < 0 ? 'neg' : '')}`}>
+                          {r.change == null ? '—'
+                            : `${r.change > 0 ? '+' : ''}${(r.change * 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="page-sub dim">Each constituent: its converted price, under it the raw
+                price × the conversion factor of that day (when it converts) and its weight in the
+                index. The preview stands on its own, from its first date; the saved benchmark
+                chains the new basket to the level its earlier versions reached.</p>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 // One side of a constituent's conversion: the chosen series as a chip, or
 // a search box. The matches show only while there is text in the box and
 // go when it is cleared or a series is picked - a list of every series
@@ -204,6 +286,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState(null);
   const [saveEcho, setSaveEcho] = useState('');
+  const [preview, setPreview] = useState(null);     // the basket in the editor, priced
 
   useEffect(() => {
     setEffectiveFrom(todayLocal());
@@ -226,6 +309,29 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   }, [versions.length]);
 
   const [visibleResults, ShowMoreResults] = useShowAll(results || [], 8);
+
+  // The basket as it would price, asked again a moment after each change
+  // to it. Reads only: nothing is saved until "Save version".
+  const previewKey = JSON.stringify(constituents.map((c) => [
+    c.series_id, c.weight, c.fx?.series_id || null, c.fxDivisor?.series_id || null]));
+  useEffect(() => {
+    if (!constituents.length) { setPreview(null); return undefined; }
+    let live = true;
+    const timer = setTimeout(async () => {
+      const r = await apiSend('/api/benchmarks/preview', 'POST', {
+        rows: 30,
+        constituents: constituents.map((c) => ({
+          label: c.label, series_id: c.series_id,
+          weight: c.weight === '' || Number.isNaN(Number(c.weight)) ? null : Number(c.weight),
+          fx_series_id: c.fx ? c.fx.series_id : null,
+          fx_divisor_series_id: c.fxDivisor ? c.fxDivisor.series_id : null,
+        })),
+      });
+      if (live) setPreview(r.ok ? r.data : { problem: r.data?.detail || 'The preview failed.', constituents: [], rows: [] });
+    }, 400);
+    return () => { live = false; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewKey]);
 
   const searchSeries = async () => {
     try {
@@ -582,12 +688,16 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
         </div>
 
         <div className="panel">
+          <BasketPreview preview={preview} empty={!constituents.length} />
           <div className="panel-title">Computed series</div>
           <p className="page-sub">
             {current?.points
               ? `${nInt(current.points)} dates · ${fDate(current.from)} to ${fDate(current.to)} · last level ${
                 current.last_level.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`
               : 'No computed series yet: save a version and rebuild.'}
+            {current?.points > 0 && versions.length > 0 && current.from > versions[0].effective_from
+              ? ` Declared from ${fDate(versions[0].effective_from)}, built from ${fDate(current.from)}: the first date every series of the basket has data.`
+              : ''}
           </p>
           {current?.points > 0 && (
             <div className="controls" style={{ marginBottom: 12 }}>

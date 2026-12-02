@@ -390,11 +390,52 @@ def _convert(prices: dict, fx: dict, divide: bool = False) -> dict:
     return out
 
 
+def common_start(effective_from, constituents: list[dict]):
+    """
+    The date a basket can first be struck: its effective date, or the
+    first date on which EVERY constituent has a (converted) price when
+    that comes later. A constituent with no prices at all moves nothing:
+    chain() then fails naming it, which is the answer the operator needs.
+    """
+    firsts = [min(c["prices"]) for c in constituents if c["prices"]]
+    if not firsts or len(firsts) != len(constituents):
+        return effective_from
+    return max(effective_from, max(firsts))
+
+
+def start_on_common_dates(periods: list[dict]) -> list[dict]:
+    """
+    Moves each period's start to common_start() and drops a period the
+    next one overtakes (its basket never had common data while it
+    governed). 'effective_from' keeps the declared date on the period.
+    PURE: periods as build_periods() makes them, before the fixed-weights
+    expansion.
+    """
+    moved = [{**p, "effective_from": p["from"],
+              "from": common_start(p["from"], p["constituents"])} for p in periods]
+    kept = []
+    for i, p in enumerate(moved):
+        later = [q["from"] for q in moved[i + 1:]]
+        if later and p["from"] >= min(later):
+            logger.warning(
+                f"version {p.get('version_id')}: no common data before the next "
+                f"version starts ({min(later)}); it governs no date.")
+            continue
+        if p["from"] != p["effective_from"]:
+            logger.info(
+                f"version {p.get('version_id')}: declared from {p['effective_from']}, "
+                f"built from {p['from']} - the first date every constituent has a price.")
+        kept.append(p)
+    return kept
+
+
 def build_periods(conn, portfolio_id: int) -> list[dict]:
     """
     Governing versions -> the plain structures chain() consumes, with
-    the FX leg folded into each constituent's prices and fixed-weights
-    versions expanded into their re-strike periods.
+    the FX leg folded into each constituent's prices, each version
+    started on the first date all its constituents have data
+    (start_on_common_dates) and fixed-weights versions expanded into
+    their re-strike periods.
     """
     versions = definitions.governing_versions(conn, portfolio_id)
     if not versions:
@@ -442,7 +483,7 @@ def build_periods(conn, portfolio_id: int) -> list[dict]:
             "rebalance_frequency": v["rebalance_frequency"],
             "constituents": constituents,
         })
-    return expand_fixed_weights(periods)
+    return expand_fixed_weights(start_on_common_dates(periods))
 
 
 def _anchor(conn, series_id: int, day) -> tuple:

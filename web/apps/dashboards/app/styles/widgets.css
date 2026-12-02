@@ -72,8 +72,21 @@
 /* Benchmarks · Registry: the editor (form, search results, basket) takes
    two thirds, the computed series and version history one. */
 @media (min-width: 1101px) {
-  .bm-editor-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .bm-editor-split { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 }
+
+/* The basket preview on the right: the series with their conversions,
+   then the index day by day. Two-line cells (figure over how it came). */
+.bm-preview { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--s4); }
+.bm-preview-series { width: 100%; }
+.bm-preview-series td { vertical-align: top; white-space: normal; }
+/* Its own scroll box: thirty two-line rows would push the version history
+   off the screen. .bm-page undoes the wrapper's height everywhere else. */
+.bm-page .table-wrap.bm-preview-table { max-height: 420px; overflow-y: auto; }
+.bm-preview-table th, .bm-preview-table td { padding: 6px 8px; vertical-align: top; }
+.bm-preview-table thead th { position: sticky; top: 0; background: var(--s2, var(--surface)); }
+.bm-preview-table td .dim { font-size: 11px; }
+.bm-preview-table .bm-name { text-align: left; }
 
 /* Benchmarks · Registry: the conversion of a constituent - a multiplier
    and a divisor, each a chip or a search box whose matches open under it,

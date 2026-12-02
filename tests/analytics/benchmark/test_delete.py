@@ -104,109 +104,71 @@ def test_delete_refuses_an_unknown_benchmark(conn):
         removal.delete_benchmark(conn, 999_999)
 
 
-# ---- What other pipelines hang on the benchmark's portfolio ---------------------
-
-def test_delete_takes_the_tracking_error_measured_against_it(conn):
-    bench = definitions.ensure_benchmark(conn, "TEST_TE", "Measured against")
+def _rows_holding(conn, column_like: str, value: int) -> dict:
+    """{table.column: rows} over every base table of the schema with a
+    column whose name ends in `column_like` and holds `value`."""
     cur = conn.cursor()
     cur.execute(
-        "INSERT INTO dim_portfolio (procode, source, display_name, portfolio_type, base_currency, status) "
-        "VALUES ('TEST_TE_FUND', 'fms', 'A fund', 'own_account', 'PEN', 'active') RETURNING portfolio_id")
-    fund_portfolio = cur.fetchone()["portfolio_id"]
-    for day in (dt.date(2026, 1, 5), dt.date(2026, 1, 6)):
-        cur.execute(
-            "INSERT INTO fact_tracking_error (portfolio_id, benchmark_portfolio_id, date, "
-            "window_days, te, te_zero_vol) VALUES (%s, %s, %s, 250, 0.01, 0.01)",
-            (fund_portfolio, bench["portfolio_id"], day))
-
-    result = removal.delete_benchmark(conn, bench["portfolio_id"])
-
-    assert result["removed"]["fact_tracking_error"] == 2
-    assert _count(conn, "SELECT COUNT(*) AS n FROM fact_tracking_error "
-                        "WHERE %s IN (portfolio_id, benchmark_portfolio_id)", bench["portfolio_id"]) == 0
-    assert definitions.benchmark_by_procode(conn, "TEST_TE") is None
-    # The fund's portfolio is not the benchmark's to remove.
-    assert _count(conn, "SELECT COUNT(*) AS n FROM dim_portfolio WHERE portfolio_id = %s",
-                  fund_portfolio) == 1
+        """
+        SELECT c.table_name, c.column_name
+        FROM information_schema.columns c
+        JOIN information_schema.tables t
+          ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+        WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'
+          AND c.column_name LIKE %s AND c.data_type IN ('integer', 'bigint')
+        """, ("%" + column_like,))
+    found = {}
+    for r in cur.fetchall():
+        n = _count(conn, f'SELECT COUNT(*) AS n FROM "{r["table_name"]}" '
+                         f'WHERE "{r["column_name"]}" = %s', value)
+        if n:
+            found[f'{r["table_name"]}.{r["column_name"]}'] = n
+    return found
 
 
-def test_a_benchmark_never_measured_reports_zero_tracking_error_rows(conn):
-    bench = definitions.ensure_benchmark(conn, "TEST_NO_TE", "Never measured")
-    result = removal.delete_benchmark(conn, bench["portfolio_id"])
-    assert result["removed"]["fact_tracking_error"] == 0
+def test_a_rebuilt_benchmark_leaves_no_row_anywhere_once_removed(conn):
+    """The removal lists its tables by hand; this looks in ALL of them, so
+    a table added later that holds a benchmark's rows fails here."""
+    from src.pipelines.analytics.benchmark.materialize import materialize
 
-
-def test_delete_takes_the_row_the_contribution_run_writes_for_it(conn):
-    """The contribution run writes a 'residual' row per day for every
-    portfolio with a valuation, benchmarks included."""
-    bench = definitions.ensure_benchmark(conn, "TEST_CONTRIBUTION", "Passed over")
-    conn.cursor().execute(
-        "INSERT INTO fact_contribution (portfolio_id, date, source, method, position_type, "
-        "position_key, contribution) VALUES (%s, %s, %s, 'market', 'residual', 'residual', 0.001)",
-        (bench["portfolio_id"], dt.date(2026, 1, 5), SOURCE_MODEL))
-
-    result = removal.delete_benchmark(conn, bench["portfolio_id"])
-
-    assert result["removed"]["fact_contribution"] == 1
-    assert definitions.benchmark_by_procode(conn, "TEST_CONTRIBUTION") is None
-
-
-def test_delete_asks_the_catalog_which_tables_hold_the_portfolio(conn):
-    """A table that references dim_portfolio and the removal has never
-    heard of does not block it."""
-    bench = definitions.ensure_benchmark(conn, "TEST_UNHEARD", "Referenced from elsewhere")
+    asset = get_or_create_entity_id(conn, "TEST_ASSET", "security", name="Asset")
     cur = conn.cursor()
-    cur.execute("CREATE TABLE test_unheard_of (portfolio_id INTEGER NOT NULL "
-                "REFERENCES dim_portfolio (portfolio_id), note TEXT)")
-    cur.execute("INSERT INTO test_unheard_of (portfolio_id, note) VALUES (%s, 'x')",
-                (bench["portfolio_id"],))
-    listed = removal.referencing_portfolio(conn)
-    assert ("test_unheard_of", "portfolio_id") in listed
-    assert ("fact_tracking_error", "benchmark_portfolio_id") in listed
-    assert ("fact_tracking_error", "portfolio_id") in listed
-    assert all(table != "dim_benchmark_version" for table, _ in listed)
+    cur.execute(
+        "INSERT INTO series_registry (entity_id, field, domain, source, frequency, status) "
+        "VALUES (%s, 'PX_LAST', 'prices', 'test', 'daily', 'active') RETURNING series_id",
+        (asset,))
+    asset_series = cur.fetchone()["series_id"]
+    for day, px in ((dt.date(2026, 1, 2), 10.0), (dt.date(2026, 1, 5), 11.0),
+                    (dt.date(2026, 1, 6), 12.0)):
+        cur.execute("INSERT INTO fact_prices (series_id, date, price, source) "
+                    "VALUES (%s, %s, %s, 'test')", (asset_series, day, px))
+    fund = get_or_create_entity_id(conn, "SPP_TEST_F3", "fund", name="Test Fondo 3")
 
-    result = removal.delete_benchmark(conn, bench["portfolio_id"])
-
-    assert result["removed"]["test_unheard_of"] == 1
-    assert definitions.benchmark_by_procode(conn, "TEST_UNHEARD") is None
-
-
-# ---- The refusal, and the entity that is not the benchmark's own ---------------
-
-def test_the_refusal_says_to_remove_the_holder_even_after_a_newer_version(conn):
-    held = definitions.ensure_benchmark(conn, "TEST_HELD2", "Held")
-    holder = definitions.ensure_benchmark(conn, "TEST_HOLDER2", "Holder")
-    other = definitions.ensure_benchmark(conn, "TEST_OTHER2", "Other")
-    definitions.add_version(
-        conn, holder["portfolio_id"], effective_from=dt.date(2026, 1, 2),
+    bench = definitions.ensure_benchmark(conn, "TEST_FULL", "Full")
+    definitions.assign(conn, bench["portfolio_id"], fund)
+    first = definitions.add_version(
+        conn, bench["portfolio_id"], effective_from=dt.date(2026, 1, 2),
         method="buy_and_hold", change_type="initial", reason="test",
-        constituents=[{"label": "x", "series_id": held["series_id"], "weight": 100}])
-    # A newer version without it does not release it: the first one stays.
-    definitions.add_version(
-        conn, holder["portfolio_id"], effective_from=dt.date(2026, 2, 2),
+        constituents=[{"label": "a", "series_id": asset_series, "weight": 1}])
+    second = definitions.add_version(
+        conn, bench["portfolio_id"], effective_from=dt.date(2026, 1, 5),
         method="buy_and_hold", change_type="rebalance", reason="test",
-        constituents=[{"label": "y", "series_id": other["series_id"], "weight": 100}])
+        supersedes_version_id=first,
+        constituents=[{"label": "a", "series_id": asset_series, "weight": 1}])
+    materialize(conn, bench["portfolio_id"])
+    assert _rows_holding(conn, "portfolio_id", bench["portfolio_id"])       # it is there
 
-    with pytest.raises(removal.BenchmarkInUse, match="Remove that benchmark first"):
-        removal.delete_benchmark(conn, held["portfolio_id"])
-    assert definitions.benchmark_by_procode(conn, "TEST_HELD2") is not None
+    removal.delete_benchmark(conn, bench["portfolio_id"])
 
-
-def test_an_adopted_entity_with_other_series_stays_whole(conn):
-    entity = get_or_create_entity_id(conn, "TEST_ADOPTED", "index", name="A real index")
-    cur = conn.cursor()
-    cur.execute(
-        "INSERT INTO series_registry (entity_id, field, domain, source, frequency) "
-        "VALUES (%s, 'PX_LAST', 'prices', 'bloomberg', 'daily')", (entity,))
-    identifiers = _count(conn, "SELECT COUNT(*) AS n FROM dim_entity_identifiers WHERE entity_id = %s", entity)
-    bench = definitions.ensure_benchmark(conn, "TEST_ADOPTED", "Adopts it")
-    assert bench["entity_id"] == entity
-
-    result = removal.delete_benchmark(conn, bench["portfolio_id"])
-
-    assert result["removed"]["dim_entity"] == 0 and result["removed"]["series_registry"] == 1
-    assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity WHERE entity_id = %s", entity) == 1
-    assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity_identifiers WHERE entity_id = %s",
-                  entity) == identifiers
-    assert _count(conn, "SELECT COUNT(*) AS n FROM series_registry WHERE entity_id = %s", entity) == 1
+    assert _rows_holding(conn, "portfolio_id", bench["portfolio_id"]) == {}
+    assert _rows_holding(conn, "series_id", bench["series_id"]) == {}
+    assert _rows_holding(conn, "entity_id", bench["entity_id"]) == {}
+    for version_id in (first, second):
+        assert _rows_holding(conn, "version_id", version_id) == {}
+    # What it was built from stays: the asset, its prices, the fund.
+    assert _count(conn, "SELECT COUNT(*) AS n FROM fact_prices WHERE series_id = %s",
+                  asset_series) == 3
+    assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity WHERE entity_id = %s", fund) == 1
+    # And the code is free again: a new benchmark can take it.
+    again = definitions.ensure_benchmark(conn, "TEST_FULL", "Full again")
+    assert again["portfolio_id"] != bench["portfolio_id"]

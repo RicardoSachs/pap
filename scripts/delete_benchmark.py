@@ -5,12 +5,14 @@
 # 'benchmark') - definition, materialized facts and level series.
 #
 # Deletes in FK dependency order, one transaction per procode:
-#   1. fact_positions_model, fact_portfolio_valuation   (materialized)
+#   1. every table that references the portfolio, as the catalog lists
+#      them (removal.referencing_portfolio): the materialized holdings
+#      and valuation, the fund link, the tracking error and contribution
+#      computed from the benchmark
 #   2. benchmark_constituent, dim_benchmark_version     (definition)
-#   3. benchmark_assignment
-#   4. dim_portfolio row
-#   5. fact_prices + series_registry of the 'model' level series
-#   6. dim_entity_identifiers + dim_entity (the 'index' entity), only
+#   3. dim_portfolio row
+#   4. fact_prices + series_registry of the 'model' level series
+#   5. dim_entity_identifiers + dim_entity (the 'index' entity), only
 #      if no other series hangs off it - ensure_benchmark() adopts an
 #      existing index entity with the same procode, and that one stays.
 #
@@ -39,7 +41,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.db.connection import get_connection
-from src.pipelines.analytics.benchmark import definitions
+from src.pipelines.analytics.benchmark import definitions, removal
 from src.shared.logging import setup_logging
 
 logger = logging.getLogger(__name__)
@@ -109,16 +111,15 @@ def _delete_benchmark(procode: str, dry_run: bool) -> None:
             f"portfolio_id={pid} entity_id={eid} level series={series_ids}"
         )
 
+        # Whatever references the portfolio, then the definition.
         steps = [
-            ("fact_positions_model", "portfolio_id = %s", pid),
-            ("fact_portfolio_valuation", "portfolio_id = %s", pid),
+            (table, f'"{column}" = %s', pid)
+            for table, column in removal.referencing_portfolio(conn)
+        ] + [
             ("benchmark_constituent",
              "version_id IN (SELECT version_id FROM dim_benchmark_version "
              "WHERE portfolio_id = %s)", pid),
             ("dim_benchmark_version", "portfolio_id = %s", pid),
-            ("benchmark_assignment", "portfolio_id = %s", pid),
-            # The tracking error of a fund against it (the Risk page).
-            ("fact_tracking_error", "benchmark_portfolio_id = %s", pid),
             ("dim_portfolio", "portfolio_id = %s", pid),
             ("fact_prices", "series_id = ANY(%s)", series_ids),
             ("series_registry", "series_id = ANY(%s)", series_ids),

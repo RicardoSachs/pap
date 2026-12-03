@@ -197,6 +197,60 @@ def test_delete_takes_the_tracking_error_measured_against_it(conn):
                   fund_portfolio) == 1
 
 
+# ---- A benchmark the contribution run has passed over ----------------------------
+
+def _run_contribution(conn):
+    """The contribution run's own statement, on the test connection: it
+    writes a row per day for every portfolio with a valuation, benchmarks
+    included."""
+    from src.pipelines.analytics.contribution.run import _INSERT_SQL, METHOD
+
+    conn.cursor().execute(
+        _INSERT_SQL, {"start": dt.date(2026, 1, 1), "end": dt.date(2026, 1, 31), "method": METHOD})
+
+
+def test_delete_takes_the_rows_the_contribution_run_wrote_for_it(conn):
+    bench, _, _ = _two_versions(conn, "TEST_CONTRIBUTION")
+    _run_contribution(conn)
+    assert _count(conn, "SELECT COUNT(*) AS n FROM fact_contribution WHERE portfolio_id = %s",
+                  bench["portfolio_id"]) == 2                    # one per day with a previous one
+
+    result = removal.delete_benchmark(conn, bench["portfolio_id"])
+
+    assert result["removed"]["fact_contribution"] == 2
+    assert _rows_holding(conn, "portfolio_id", bench["portfolio_id"]) == {}
+
+
+def test_delete_asks_the_catalog_which_tables_hold_the_portfolio(conn):
+    """A table that references dim_portfolio and the removal has never
+    heard of does not block it."""
+    bench, _, _ = _two_versions(conn, "TEST_UNHEARD")
+    cur = conn.cursor()
+    cur.execute("CREATE TABLE test_unheard_of (portfolio_id INTEGER NOT NULL "
+                "REFERENCES dim_portfolio (portfolio_id), note TEXT)")
+    cur.execute("INSERT INTO test_unheard_of (portfolio_id, note) VALUES (%s, 'x')",
+                (bench["portfolio_id"],))
+    assert ("test_unheard_of", "portfolio_id") in removal.referencing_portfolio(conn)
+
+    result = removal.delete_benchmark(conn, bench["portfolio_id"])
+
+    assert result["removed"]["test_unheard_of"] == 1
+    assert definitions.benchmark_by_procode(conn, "TEST_UNHEARD") is None
+
+
+def test_a_removed_version_takes_the_contribution_of_the_valuation_that_goes(conn):
+    from src.pipelines.analytics.benchmark.materialize import materialize
+
+    bench, first, _ = _two_versions(conn, "TEST_VERSION_CONTRIBUTION")
+    _run_contribution(conn)
+    result = removal.delete_version(conn, bench["portfolio_id"], first)
+    materialize(conn, bench["portfolio_id"])
+
+    assert result["removed"]["fact_contribution"] == 2
+    assert _count(conn, "SELECT COUNT(*) AS n FROM fact_contribution WHERE portfolio_id = %s",
+                  bench["portfolio_id"]) == 0
+
+
 # ---- Removing one version --------------------------------------------------------
 
 def _two_versions(conn, procode):

@@ -17,11 +17,16 @@
 // model series themselves. A Bloomberg ticker the pipelines do not carry
 // yet is registered from here too, in a folded block under the search.
 //
-// Rebalancing is MANUAL: the weights a version declares are struck at its
-// effective date and hold until the operator declares the next version -
-// that new version IS the rebalance. In the analytics module this is the
-// buy_and_hold method; fixed_weights (periodic re-strike) is not offered
-// here, though a version carrying it still renders in the history.
+// Rebalancing is the operator's choice, per version:
+//   Manual  the weights a version declares are struck at its effective date
+//           and drift with prices until the next version - that new version
+//           IS the rebalance (buy_and_hold in the analytics module).
+//   Daily   the weights are restored every day, so each day's return is the
+//           weighted sum of the constituents' returns (fixed_weights with a
+//           daily frequency).
+// The other frequencies of fixed_weights (monthly, quarterly, annual) are
+// not offered here, though a version carrying one still renders in the
+// history.
 // ---------------------------------------------------------------------------
 'use client';
 
@@ -34,9 +39,14 @@ import useShowAll from '../../../components/useShowAll';
 import { apiGet, apiSend } from '../../../lib/api';
 import { apiUrl, fDate, fTime, nInt, todayLocal } from '../../../lib/spp';
 
-const METHOD = 'buy_and_hold';
+// What the editor's "Rebalancing" choice saves as the version's method.
+const REBALANCING = {
+  manual: { method: 'buy_and_hold', rebalance_frequency: null },
+  daily: { method: 'fixed_weights', rebalance_frequency: 'daily' },
+};
+const rebalancingOf = (v) => (v?.method === 'fixed_weights' && v?.rebalance_frequency === 'daily' ? 'daily' : 'manual');
 // For reading the history: a version may carry a method or a frequency
-// this editor no longer offers.
+// this editor does not offer.
 const METHOD_LABELS = {
   buy_and_hold: 'Manual rebalancing', fixed_weights: 'Fixed weights (periodic rebalancing)', heuristic: 'Heuristic',
 };
@@ -112,7 +122,9 @@ function BasketPreview({ preview, empty }) {
           {preview.problem ? <p className="page-sub neg">{preview.problem}</p> : (
             <>
               <p className="page-sub">Struck at 100 on {fDate(preview.start)} with the weights above,
-                then held: {nInt(preview.dates)} dates to {fDate(preview.end)}, the last {preview.rows.length} shown.
+                {preview.rebalance === 'daily'
+                  ? ' restored every day (each day is the weighted sum of the constituents\' changes)'
+                  : ' then held (they drift with prices)'}: {nInt(preview.dates)} dates to {fDate(preview.end)}, the last {preview.rows.length} shown.
                 {preview.weights_ok ? '' : ' The weights do not sum to 1 or 100 yet: shown in proportion.'}</p>
               <div className="table-wrap bm-preview-table">
                 <table>
@@ -279,6 +291,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   // ---- the new version form ----
   const [effectiveFrom, setEffectiveFrom] = useState('');
   const [changeType, setChangeType] = useState('rebalance');
+  const [rebalance, setRebalance] = useState('manual');
   const [reason, setReason] = useState('');
   const [supportDoc, setSupportDoc] = useState('');
   const [recordedBy, setRecordedBy] = useState('');
@@ -307,12 +320,14 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   useEffect(() => {
     setChangeType(versions.length ? 'rebalance' : 'initial');
   }, [versions.length]);
+  // A new version starts from the way the benchmark is rebalanced today.
+  useEffect(() => { setRebalance(rebalancingOf(latest)); }, [latest?.version_id]);
 
   const [visibleResults, ShowMoreResults] = useShowAll(results || [], 8);
 
   // The basket as it would price, asked again a moment after each change
   // to it. Reads only: nothing is saved until "Save version".
-  const previewKey = JSON.stringify(constituents.map((c) => [
+  const previewKey = rebalance + JSON.stringify(constituents.map((c) => [
     c.series_id, c.weight, c.fx?.series_id || null, c.fxDivisor?.series_id || null]));
   useEffect(() => {
     if (!constituents.length) { setPreview(null); return undefined; }
@@ -320,6 +335,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     const timer = setTimeout(async () => {
       const r = await apiSend('/api/benchmarks/preview', 'POST', {
         rows: 30,
+        rebalance,
         constituents: constituents.map((c) => ({
           label: c.label, series_id: c.series_id,
           weight: c.weight === '' || Number.isNaN(Number(c.weight)) ? null : Number(c.weight),
@@ -422,8 +438,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     setSaveEcho('');
     const body = {
       effective_from: effectiveFrom,
-      method: METHOD,
-      rebalance_frequency: null,
+      ...REBALANCING[rebalance],
       change_type: changeType,
       reason: reason.trim(),
       support_doc: supportDoc.trim() || null,
@@ -528,8 +543,10 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
           <div className="panel-title">New version of "{current?.display_name || '—'}"</div>
           <p className="page-sub">The basket is <b>append-only</b>: changing weights or constituents
             edits nothing, it creates a new version from its effective date, with a reason.
-            Rebalancing is <b>manual</b>: the weights you declare hold from that date until the
-            next version, which is the one that rebalances. Levels are rebuilt from the first
+            Rebalancing is <b>manual</b> (the weights are struck on that date and drift with
+            prices until the next version, which is the one that rebalances) or <b>daily</b> (the
+            weights are restored every day: each day's return is the weighted sum of the
+            constituents' returns). Levels are rebuilt from the first
             version (base 100) and never loaded by hand.</p>
 
           <div className="controls spp-controls">
@@ -549,7 +566,14 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
                   .filter(([k]) => (versions.length ? k !== 'initial' : k === 'initial'))
                   .map(([k, label]) => <option key={k} value={k}>{label}</option>)}
               </select></div>
+            <div className="field"><label>Rebalancing</label>
+              <SppSeg items={[['Manual', 'manual'], ['Daily', 'daily']]} value={rebalance} onChange={setRebalance} /></div>
           </div>
+          {latest && rebalance !== rebalancingOf(latest) && (
+            <p className="page-sub dim" style={{ margin: '6px 0 0' }}>
+              This changes how the benchmark is rebalanced from the effective date on (it is {rebalancingOf(latest)} today):
+              "Methodology change" is the change type that says so.</p>
+          )}
           <div className="controls spp-controls" style={{ marginTop: 8 }}>
             <div className="field" style={{ flex: '1 1 320px' }}>
               <label htmlFor="v-reason">Reason (required)</label>

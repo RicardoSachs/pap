@@ -758,6 +758,11 @@ def preview(payload: dict) -> dict:
     at 100 on the first date of the window on which every constituent
     has a converted price, with its daily change. `rows` newest first.
 
+    `rebalance`: "manual" (the weights are struck on the first date and
+    drift with prices) or "daily" (they are restored on every date, so each
+    day's change is the weighted sum of the constituents' changes) - the
+    same two the editor can save, priced by the same code.
+
     Weights are normalized by their sum, so a half-typed basket still
     previews; `weights_ok` says whether they sum to 1 or 100 as a saved
     version must. A constituent without a weight, or without prices,
@@ -766,8 +771,9 @@ def preview(payload: dict) -> dict:
     """
     wanted = payload.get("constituents") or []
     limit = int(payload.get("rows") or 30)
+    daily = payload.get("rebalance") == "daily"
     out = {"constituents": [], "rows": [], "start": None, "end": None, "dates": 0,
-           "weights_ok": False, "problem": None}
+           "weights_ok": False, "problem": None, "rebalance": "daily" if daily else "manual"}
     if not wanted:
         return out
 
@@ -828,12 +834,15 @@ def preview(payload: dict) -> dict:
     last = max(max(leg["converted"]) for leg in legs)
     start = max(max(min(leg["converted"]) for leg in legs),
                 last - pd.Timedelta(days=PREVIEW_LOOKBACK_DAYS).to_pytimedelta())
-    period = {"from": start, "constituents": [
+    period = {"from": start,
+              "method": "fixed_weights" if daily else "buy_and_hold",
+              "rebalance_frequency": "daily" if daily else None,
+              "constituents": [
         {"label": leg["label"], "weight": w / total, "prices": leg["converted"],
          "factors": factors[leg["series_id"]], "series_id": leg["series_id"]}
         for leg, w in zip(legs, weights)]}
     try:
-        chained = materialize_module.chain([period])
+        chained = materialize_module.chain(materialize_module.expand_fixed_weights([period]))
     except ValueError as exc:
         out["problem"] = str(exc)
         return out

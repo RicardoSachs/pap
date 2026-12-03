@@ -68,6 +68,8 @@ class PreviewConstituentIn(BaseModel):
 class PreviewIn(BaseModel):
     constituents: list[PreviewConstituentIn]
     rows: int = 30
+    # "manual" (weights drift until the next version) or "daily".
+    rebalance: str = "manual"
 
 
 class SeriesIn(BaseModel):

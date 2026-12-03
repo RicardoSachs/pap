@@ -1,7 +1,8 @@
 # web/api/routes/benchmarks.py
 # ---------------------------------------------------------------------------
 # /api/benchmarks : the composite indices (benchmarks, targets) - which
-# exist, their versioned definitions, the changelog, the series catalog a
+# exist, their versioned definitions, the changelog, the constituents next
+# to the index with the dates each one did not quote on, the series catalog a
 # basket draws from (every price source, found by procode, name, ticker or
 # ISIN, with coverage), and the writes: append a version, materialize,
 # register a Bloomberg ticker.
@@ -134,6 +135,19 @@ def get_levels(procode: str,
                date_to: str | None = Query(None, alias="to")) -> dict:
     """The level series as [date, level] points, for the chart."""
     result = svc.levels_points(procode, iso_date(date_from), iso_date(date_to))
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
+@router.get("/{procode}/constituents")
+def get_constituents(procode: str,
+                     date_from: str | None = Query(None, alias="from"),
+                     date_to: str | None = Query(None, alias="to")) -> dict:
+    """The constituents next to the index over a window, rebased with it,
+    and the dates each series - constituent or conversion leg - did not
+    quote on."""
+    result = svc.constituents_panel(procode, iso_date(date_from), iso_date(date_to))
     if result is None:
         raise _not_found(procode)
     return result

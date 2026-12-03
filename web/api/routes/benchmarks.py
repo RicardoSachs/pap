@@ -6,14 +6,17 @@
 # ISIN, with coverage), and the writes: append a version, materialize,
 # register a Bloomberg ticker.
 #
-# Definitions are append-only: there is no PUT or DELETE here. A change is
-# POSTed as a new version with its reason; the materialization runs in the
-# shared background task (the frontend follows /api/tasks/current). The
+# Definitions are never edited: there is no PUT here. A change is POSTed as
+# a new version with its reason; a version saved by mistake can be removed
+# (DELETE), which rebuilds the index from the ones that remain. The
+# materialization runs in the shared background task (the frontend follows
+# /api/tasks/current). The
 # ticker registration writes the registry only: the series is born
 # 'backfill-pending' and the Bloomberg machine fetches its history.
 # ---------------------------------------------------------------------------
 from __future__ import annotations
 
+import psycopg
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
@@ -279,7 +282,39 @@ def delete_benchmark(procode: str) -> dict:
         raise _not_found(procode) from None
     except BenchmarkInUse as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+    except psycopg.errors.ForeignKeyViolation as exc:
+        # A table the removal does not know still holds rows of it. Nothing
+        # was removed (one transaction); say which table, instead of a
+        # bare error the screen cannot show.
+        table = exc.diag.table_name or "another table"
+        raise HTTPException(
+            status_code=409,
+            detail=f"Not removed: {table} still holds rows of this benchmark.") from None
     return {"ok": True, **result}
+
+
+@router.delete("/{procode}/versions/{version_id}")
+def delete_version(procode: str, version_id: int) -> dict:
+    """Removes one version and rebuilds the index from the ones that remain,
+    in the background task and in one transaction: a rebuild that fails
+    leaves the version and the series as they were. The dashboard asks the
+    operator to confirm before calling this. The only version of a
+    benchmark is refused: remove the benchmark instead."""
+    try:
+        version = svc.check_version_removal(procode, version_id)
+    except LookupError as exc:
+        detail = str(exc) if "Version" in str(exc) else f"No benchmark named {procode}."
+        raise HTTPException(status_code=404, detail=detail) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    bench = svc.get(procode)
+    action = f"removal of version {version['version_id']} of {bench['display_name']}"
+    try:
+        task.launch(action, task.with_log(svc.remove_version, procode=procode,
+                                          version_id=version_id))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"ok": True, "action": action}
 
 
 @router.post("/{procode}/materialize")

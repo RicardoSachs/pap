@@ -458,6 +458,30 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     await materialize(current.procode, current.display_name);
   };
 
+  // ---- removing one version ----
+  // The version whose row shows the removal question, null when none. The
+  // server removes it and rebuilds from the ones that remain in one
+  // transaction: a rebuild that fails leaves everything as it was.
+  const [removingVersion, setRemovingVersion] = useState(null);
+  const [versionEcho, setVersionEcho] = useState('');
+  useEffect(() => { setRemovingVersion(null); setVersionEcho(''); }, [selected]);
+  const removeVersion = async (v) => {
+    if (!current) return;
+    setRemovingVersion(null);
+    const { procode, display_name: label } = current;
+    const r = await apiSend(
+      `/api/benchmarks/${encodeURIComponent(procode)}/versions/${v.version_id}`, 'DELETE');
+    if (!r.ok) { setVersionEcho({ ok: false, text: r.data.detail }); return; }
+    setVersionEcho({ ok: true, text: `Removing version ${v.version_id} and rebuilding ${label}…` });
+    start(r.data.action, onTaskDone((t) => {
+      loadList();
+      loadVersions(procode);
+      setVersionEcho(t.error
+        ? { ok: false, text: `Version ${v.version_id} was not removed and the series is intact: ${t.error}` }
+        : { ok: true, text: `Version ${v.version_id} removed; ${label} rebuilt from the versions that remain.` });
+    }));
+  };
+
   // Changelog rows of one version, by series, for the marks in the history.
   const changesOf = (versionId) => {
     const out = {};
@@ -731,15 +755,32 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
           )}
 
           <div className="panel-title">Version history</div>
-          <p className="page-sub">Each version holds from its date until the next. Nothing is deleted:
-            a correction is another version that says which one it supersedes and why.</p>
+          <p className="page-sub">Each version holds from its date until the next; of two with the
+            same date, the last one saved holds. A change is another version that says which one it
+            supersedes and why. A version saved by mistake can be removed: the index is then rebuilt
+            from the ones that remain.</p>
+          <Echo echo={versionEcho} />
           {versions.length ? [...versions].reverse().map((v) => {
             const changes = changesOf(v.version_id);
             const dropped = Object.values(changes).filter((r) => r.change === 'dropped');
             return (
               <div key={v.version_id} style={{ marginBottom: 14 }}>
-                <div className="panel-title" style={{ fontSize: 13 }}>
-                  Version {v.version_id} · from {fDate(v.effective_from)} · {CHANGE_TYPES[v.change_type] || v.change_type}
+                <div className="panel-title" style={{ fontSize: 13, display: 'flex', gap: 10,
+                  alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                  <span>Version {v.version_id} · from {fDate(v.effective_from)} · {CHANGE_TYPES[v.change_type] || v.change_type}</span>
+                  {/* Asks twice, as the removal of a benchmark does. The only
+                      version cannot go: the benchmark would have no basket. */}
+                  {versions.length > 1 && (removingVersion === v.version_id ? (
+                    <span className="bm-confirm">
+                      Remove version {v.version_id} and rebuild? There is no undo.
+                      <button type="button" className="btn active" disabled={busy}
+                        onClick={() => removeVersion(v)}>Yes, remove</button>
+                      <button type="button" className="btn" onClick={() => setRemovingVersion(null)}>Cancel</button>
+                    </span>
+                  ) : (
+                    <button type="button" className="btn" disabled={busy} title="Remove this version"
+                      onClick={() => { setRemovingVersion(v.version_id); setVersionEcho(''); }}>Remove</button>
+                  ))}
                 </div>
                 <p className="page-sub" style={{ margin: '2px 0 6px' }}>
                   <b>{v.reason}</b>

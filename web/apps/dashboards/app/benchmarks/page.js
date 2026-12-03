@@ -5,15 +5,18 @@
 // (SPP_BENCH_F2 -> PROFUTURO Fund 2), wide on the left; a narrow column
 // with the returns over the standard windows, the realized risk over the
 // chart's window (volatility, tracking error, information ratio) and the
-// composition in force; and under both, the return windows of the SPP
+// composition in force; under both, the constituents behind the index -
+// each one's line next to it over the same window, and the dates each
+// series went without a quote, which the index alone does not show; then
+// the return windows of the SPP
 // tablero for the index, its fund and the fund's excess; and last, the
 // rolling tracking error of every AFP's fund of that type against the
 // index, over a window of daily returns the operator types, and the
 // rolling alpha of the house fund against the index or another AFP, with
 // the distribution of those figures and where the last one stands in it.
 //
-// Everything comes from /api/benchmarks (levels, versions, windows, risk,
-// rolling-te, rolling-alpha)
+// Everything comes from /api/benchmarks (levels, versions, constituents,
+// windows, risk, rolling-te, rolling-alpha)
 // and, for the overlay, /api/spp/series. Nothing here is written.
 // ---------------------------------------------------------------------------
 'use client';
@@ -42,6 +45,27 @@ const ROLLING_DEFAULT = 60;
 const ROLLING_MIN = 5;
 const ROLLING_MAX = 2520;
 const RETURN_WINDOWS = [['MTD', 'mtd'], ['YTD', 'ytd'], ['FY', 'fy'], ['1Y', 1], ['3Y', 3], ['5Y', 5]];
+// One color per constituent, in the order of the table; the index keeps
+// its black. Past the last one they come round again.
+const PART_COLORS = ['#5B8CFF', '#2DD4A0', '#F5A623', '#F06580', '#A78BFA', '#22B8CF', '#C9A84C',
+  '#FF8A5B', '#7BC86C', '#D46BD4', '#8892A4'];
+const partColor = (i) => PART_COLORS[i % PART_COLORS.length];
+// A constituent with the conversion applied to it: two baskets may hold
+// the same series converted differently, and those are two lines.
+const partName = (c) => c.label + (c.fx_procode ? ` × ${c.fx_procode}` : '')
+  + (c.fx_divisor_procode ? ` ÷ ${c.fx_divisor_procode}` : '');
+const clip = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+// A line cut where the series went more than `limit` days without a
+// quote: a point without a value before the quote that ends the stretch.
+const cutAtGaps = (trace, limit) => {
+  const x = []; const y = [];
+  trace.x.forEach((day, i) => {
+    if (i && daysBetween(trace.x[i - 1], day) > limit) { x.push(day); y.push(null); }
+    x.push(day); y.push(trace.y[i]);
+  });
+  return { ...trace, x, y };
+};
 
 // The fund type a benchmark is paired with: the assignment made in
 // Registry, or, for an index declared before assignments existed, its
@@ -94,6 +118,7 @@ export default function BenchmarksPanelPage() {
   const [versions, setVersions] = useState([]);
   const [win, setWin] = useState(null);             // return windows, per benchmark
   const [risk, setRisk] = useState(null);           // realized risk over the chart window
+  const [parts, setParts] = useState(null);         // the constituents over the chart window
   const [error, setError] = useState(null);
   // The control date governs the WHOLE panel, as in the SPP one: charts,
   // returns, risk and windows are read as of it. '' follows the index's
@@ -212,6 +237,18 @@ export default function BenchmarksPanelPage() {
     return () => { live = false; };
   }, [selected, from, to]);
 
+  // The constituents follow the chart too: same benchmark, same window.
+  useEffect(() => {
+    if (!selected || !from || !to) { setParts(null); return undefined; }
+    let live = true;
+    setParts(null);
+    const q = new URLSearchParams({ from, to });
+    apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/constituents?${q}`)
+      .then((j) => { if (live) setParts(j); })
+      .catch(() => { if (live) setParts({ index: [], constituents: [], conversions: [] }); });
+    return () => { live = false; };
+  }, [selected, from, to]);
+
   // Rolling tracking error of every AFP: same benchmark, same dates, the
   // window typed in the chart's corner.
   useEffect(() => {
@@ -281,6 +318,28 @@ export default function BenchmarksPanelPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [windowed, house, scale, current, cfg]);
 
+  // The index and each constituent on one scale. `partLines` is what the
+  // CSV carries (every quote, nothing else); the chart draws them cut
+  // where a series went too long without a quote.
+  const partLines = useMemo(() => {
+    if (!parts?.index?.length) return [];
+    const name = current?.display_name || selected;
+    const line = (points, rest) => ({
+      x: points.map((p) => p[0]), y: points.map((p) => p[1]), type: 'scatter', mode: 'lines', ...rest });
+    return [
+      line(parts.index, {
+        name, short: shortBenchmark(fund), line: { color: benchmarkInk(), width: 2.6 },
+        hovertemplate: `<b>${name}</b>  %{y:,.2f}<extra></extra>` }),
+      ...parts.constituents.map((c, i) => (c.points.length ? line(c.points, {
+        name: partName(c), short: clip(partName(c), 26),
+        line: { color: partColor(i), width: 1.6, dash: c.current ? 'solid' : 'dot' },
+        hovertemplate: `<b>${partName(c)}</b>  %{y:,.2f}<extra></extra>` }) : null)).filter(Boolean),
+    ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parts, current, cfg]);
+  const partTraces = useMemo(
+    () => partLines.map((t) => cutAtGaps(t, parts?.long_gap_days ?? 5)), [partLines, parts]);
+
   const latest = versions.length ? versions[versions.length - 1] : null;
   const windowLabel = period === 'Custom' && dash?.customFrom && dash?.customTo
     ? `${fDate(dash.customFrom)} to ${fDate(dash.customTo)}` : period;
@@ -323,6 +382,28 @@ export default function BenchmarksPanelPage() {
   // charts of the page. Each needs the height of its plotting area (chart
   // height minus top and bottom margins) to keep the labels apart.
   const levelLabels = endLabels(traces, { plotPx: 560 - 10 - 60, value: labelValue(2), boldOver: 2 });
+  const partLabels = endLabels(partTraces, { plotPx: 460 - 10 - 60, value: labelValue(2), boldOver: 2 });
+  // The series of the table - constituents, then conversion legs - and
+  // how many of them went too long without a quote.
+  const longGap = parts?.long_gap_days ?? 5;
+  const partRows = [...(parts?.constituents || []), ...(parts?.conversions || [])];
+  const withLongGaps = partRows.filter((r) => r.gaps.long_gaps.length).length;
+  const fmtWeight = (w) => (w == null ? '—'
+    : `${(w * 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`);
+  // The cells every series has, constituent or conversion leg.
+  const gapCells = (g) => (
+    <>
+      <td className="num">{nInt(g.quotes)}</td>
+      <td className={`num${g.carried ? '' : ' dim'}`}>{nInt(g.carried)} of {nInt(g.dates)}</td>
+      <td className={`num${g.longest && g.longest.days > longGap ? ' neg' : ''}`}>
+        {g.longest
+          ? `${nInt(g.longest.days)} d · ${fDate(g.longest.from)} → ${g.longest.open ? 'no quote since' : fDate(g.longest.to)}`
+          : '—'}</td>
+      <td className={`num${g.behind_days > longGap ? ' neg' : ''}`}>
+        {g.last ? fDate(g.last) : 'no quote'}
+        {g.behind_days > 0 ? ` · ${nInt(g.behind_days)} d behind` : ''}</td>
+    </>
+  );
   const rollLabels = endLabels(rollTraces, {
     plotPx: 420 - 10 - 60, value: labelValue(2, '%'), boldOver: 2, includeY: [0] });
   const alphaLabels = endLabels(alphaTraces, {
@@ -459,6 +540,89 @@ export default function BenchmarksPanelPage() {
             </>
           ) : <p className="page-sub dim">No versions declared.</p>}
         </div>
+      </div>
+
+      <div className="panel">
+        <div className="bm-roll-header">
+          <div className="panel-title" style={{ margin: 0 }}>Constituents · {title}</div>
+          <div className="bm-roll-tools">
+            <DataDownload traces={partLines}
+              name={fileName(`${title} · constituents · rebased to 100 · ${windowLabel}`)} />
+          </div>
+        </div>
+        {partTraces.length ? (
+          <>
+            <PlotlyChart
+              data={partTraces}
+              style={{ width: '100%', height: 460 }}
+              layout={{
+                margin: { l: 70, r: Math.max(20, partLabels.margin), t: 10, b: 60 },
+                hovermode: 'x unified', showlegend: false,
+                xaxis: { hoverformat: '%d %b %Y', range: partLabels.xRange },
+                yaxis: { type: 'linear', title: 'Base 100', range: partLabels.yRange },
+                annotations: partLabels.annotations,
+              }}
+            />
+            <p className="page-sub dim" style={{ textAlign: 'center', margin: '6px 0 0' }}>
+              The index and each constituent rebased to 100 on {fDate(parts.from)}, each as the index prices it:
+              converted, with dividends reinvested. A line is cut where its series went more
+              than {longGap} days without a quote; a dotted one is not in the basket in force.
+            </p>
+            <p className="page-sub" style={{ margin: '14px 0 0' }}>
+              {withLongGaps
+                ? <><b className="neg">{nInt(withLongGaps)} of {nInt(partRows.length)} series</b> went more than {longGap} days without a quote in this window.</>
+                : <>No series went more than {longGap} days without a quote in this window.</>}
+            </p>
+            <div className="table-wrap bm-parts">
+              <table>
+                <thead><tr>
+                  <th className="bm-name">Series</th><th>Weight</th><th>Now</th><th>Quotes</th>
+                  <th>Carried</th><th>Longest gap</th><th>Last quote</th>
+                </tr></thead>
+                <tbody>
+                  {parts.constituents.map((c, i) => (
+                    <tr key={c.key}>
+                      <td className="bm-name">
+                        <span className="bm-swatch" style={{ background: partColor(i) }} />
+                        {partName(c)}
+                        {' '}<span className="dim">· {c.procode} · {c.source}{c.current ? '' : ' · not in the basket in force'}</span>
+                      </td>
+                      <td className="num">{fmtWeight(c.weight)}</td>
+                      <td className="num">{fmtWeight(c.weight_now)}</td>
+                      {gapCells(c.gaps)}
+                    </tr>
+                  ))}
+                  {parts.conversions.length > 0 && (
+                    <tr className="bm-parts-head"><td colSpan={7}>Conversion series</td></tr>
+                  )}
+                  {parts.conversions.map((c) => (
+                    <tr key={`${c.series_id}-${c.role}`}>
+                      <td className="bm-name">
+                        <span className="bm-swatch" />
+                        {c.role === 'divisor' ? '÷' : '×'} {c.procode}
+                        {' '}<span className="dim">· {[c.field, c.source].filter(Boolean).join(' · ')} · converts {c.used_by.join(', ')}</span>
+                      </td>
+                      <td className="num dim">—</td><td className="num dim">—</td>
+                      {gapCells(c.gaps)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p className="page-sub dim" style={{ marginTop: 8 }}>
+              {windowLabel}: {nInt(parts.index.length)} index dates, {fDate(parts.from)} to {fDate(parts.to)}.
+              {' '}<b>Weight</b> is the one declared in the basket in force, <b>Now</b> what it has drifted to at the end of the window.
+              {' '}<b>Quotes</b> are the series' own prices in the window; <b>Carried</b>, the index dates it did not quote
+              on, where the index priced it with its previous quote. <b>Longest gap</b> is the longest stretch
+              between two of its quotes, in calendar days, in red over {longGap}; <b>Last quote</b> turns red when
+              the series is more than {longGap} days behind the index.
+            </p>
+          </>
+        ) : !selected
+          ? <p className="page-sub dim">No benchmark to show.</p>
+          : parts == null
+            ? <div className="loading">Loading…</div>
+            : <p className="page-sub dim">No computed levels for this benchmark in this period.</p>}
       </div>
 
       <div className="panel">

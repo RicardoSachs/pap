@@ -68,6 +68,24 @@ def test_the_window_starts_when_every_constituent_has_a_price():
     assert out["rows"][-2]["change"] == pytest.approx(0.04)
 
 
+def test_daily_rebalancing_is_the_weighted_sum_of_the_constituents_changes():
+    legs = [_leg(1, 60), _leg(4, 40)]
+    held = svc.preview({"constituents": legs})["rows"][::-1]
+    daily = svc.preview({"constituents": legs, "rebalance": "daily"})
+    rows = daily["rows"][::-1]
+    assert daily["rebalance"] == "daily" and held[0]["level"] == rows[0]["level"] == pytest.approx(100.0)
+    # D1 -> D2: series 1 flat, series 4 up 10%. D2 -> D3: series 1 up 10%, series 4 flat.
+    assert [r["change"] for r in rows[1:]] == pytest.approx([0.6 * 0.0 + 0.4 * 0.10, 0.6 * 0.10 + 0.4 * 0.0])
+    # The weights are restored on every date; held, they drift. (The last
+    # date shows the weights it arrived with: there is no next day yet for
+    # which to restore them.)
+    for r in rows[:-1]:
+        assert [c["weight"] for c in r["legs"]] == pytest.approx([0.6, 0.4])
+    assert [c["weight"] for c in held[1]["legs"]] == pytest.approx([0.6 / 1.04, 0.44 / 1.04])
+    assert held[2]["change"] != pytest.approx(rows[2]["change"])
+    assert svc.preview({"constituents": legs})["rebalance"] == "manual"
+
+
 def test_rows_come_newest_first_and_are_limited():
     out = svc.preview({"constituents": [_leg(1)], "rows": 2})
     assert [r["date"] for r in out["rows"]] == [str(D[3]), str(D[2])]

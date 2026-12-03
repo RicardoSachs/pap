@@ -21,7 +21,9 @@
 #                          last date loaded) are scraped in sessions of a
 #                          few weeks and each stretch is loaded as soon as
 #                          it is down. Resumable: a day on disk is never
-#                          asked for again.
+#                          asked for again, and neither is a day the
+#                          calendar of the portal has greyed out, which is
+#                          written down in data/raw/lva/sin_tabla.txt.
 #
 # Universe: config/pipelines.yaml -> prices.lva.tickers. It is a short
 # closed list, NOT discovered from the file (the LVA table lists every
@@ -67,9 +69,44 @@ DEFAULT_START = date(2007, 8, 1)
 # in once; ending it every few weeks keeps a long backfill from riding one
 # login for hours, and loads each stretch before the next one starts.
 BACKFILL_CHUNK_DAYS = 40
-# A session that asked for at least this many days and got none is a broken
-# login or a changed page, not a run of holidays: the backfill stops there.
+# A session where at least this many days FAILED and none came down is a
+# broken login or a changed page: the backfill stops there. Days the portal
+# has greyed out in its calendar are not failures and do not count.
 BACKFILL_EMPTY_SESSION = 5
+
+# The weekdays the portal showed no table for, one ISO date per line, so a
+# backfill does not ask for the same closed days on every run. Only days older
+# than NO_TABLE_SETTLE_DAYS are written down: a recent one may simply not be
+# published yet. Delete the file (or a line) to have them asked for again.
+NO_TABLE_FILE = RAW_DIR / "lva" / "sin_tabla.txt"
+NO_TABLE_SETTLE_DAYS = 7
+
+
+def known_no_table() -> set[date]:
+    """The days already known to have no table at the portal."""
+    if not NO_TABLE_FILE.exists():
+        return set()
+    out = set()
+    for line in NO_TABLE_FILE.read_text(encoding="utf-8").splitlines():
+        try:
+            out.add(date.fromisoformat(line.strip()))
+        except ValueError:
+            continue
+    return out
+
+
+def remember_no_table(days, today: date | None = None) -> int:
+    """Writes down the days the portal had no table for, once they are old
+    enough to be settled. Returns how many were new."""
+    today = today or date.today()
+    settled = {d for d in days if (today - d).days > NO_TABLE_SETTLE_DAYS}
+    known = known_no_table()
+    new = settled - known
+    if new:
+        NO_TABLE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        NO_TABLE_FILE.write_text(
+            "".join(f"{d.isoformat()}\n" for d in sorted(known | new)), encoding="utf-8")
+    return len(new)
 
 
 def tickers() -> list[str]:
@@ -195,17 +232,20 @@ def last_loaded_date() -> date | None:
         return cur.fetchone()["last"]
 
 
-def plan_range(start_date: date, end_date: date, on_disk) -> dict:
+def plan_range(start_date: date, end_date: date, on_disk, no_table=frozenset()) -> dict:
     """
     What a range needs: its weekdays (the days the scraper asks the portal
-    for), split into those whose raw file is on disk and those missing.
+    for), split into those whose raw file is on disk, those the portal is
+    known to have no table for, and those missing.
     PURE: `on_disk` says whether a date has its file.
     """
     start_date = max(start_date, DEFAULT_START)
     eligible = [ts.date() for ts in pd.bdate_range(start_date, end_date)]
     have = [d for d in eligible if on_disk(d)]
+    closed = [d for d in eligible if d in no_table and not on_disk(d)]
     return {"start": start_date, "end": end_date, "eligible": eligible, "on_disk": have,
-            "missing": [d for d in eligible if not on_disk(d)]}
+            "no_table": closed,
+            "missing": [d for d in eligible if not on_disk(d) and d not in no_table]}
 
 
 def chunks(dates: list[date], size: int) -> list[list[date]]:
@@ -230,7 +270,7 @@ def run_backfill(start_date: date | None = None, end_date: date | None = None,
     stretch each session covers is loaded before the next one starts: an
     interrupted backfill keeps what it brought, and running it again
     resumes where it stopped. A weekday the portal has no table for (a
-    holiday) counts as failed and is simply asked for again next time.
+    day greyed out in its calendar) is written down and not asked for again.
 
     dry_run only reports the plan. Returns the plan with what was done.
     """
@@ -246,19 +286,21 @@ def run_backfill(start_date: date | None = None, end_date: date | None = None,
                 f"give a start date (the portal starts on {DEFAULT_START}).")
         start_date = last + timedelta(days=1)
     result = {"start": start_date, "end": end_date, "eligible": 0, "on_disk": 0, "missing": 0,
-              "downloaded": [], "failed": [], "loaded": [], "dry_run": dry_run}
+              "known_no_table": 0, "downloaded": [], "failed": [], "no_table": [], "loaded": [],
+              "dry_run": dry_run}
     if start_date > end_date:
         logger.info(f"lva backfill: nothing to do, loaded through {start_date - timedelta(days=1)}.")
         return result
 
-    plan = plan_range(start_date, end_date, lambda d: daily_path(d).exists())
+    plan = plan_range(start_date, end_date, lambda d: daily_path(d).exists(), known_no_table())
     result.update(start=plan["start"], eligible=len(plan["eligible"]),
-                  on_disk=len(plan["on_disk"]), missing=len(plan["missing"]))
+                  on_disk=len(plan["on_disk"]), missing=len(plan["missing"]),
+                  known_no_table=len(plan["no_table"]))
     sessions = chunks(plan["missing"], chunk_days) if download else []
     logger.info(
         f"=== prices/lva | backfill {plan['start']}..{end_date} | "
         f"{len(plan['eligible'])} weekdays: {len(plan['on_disk'])} on disk, "
-        f"{len(plan['missing'])} missing"
+        f"{len(plan['no_table'])} known to have no table, {len(plan['missing'])} missing"
         + (f" -> {len(sessions)} download session(s)" if download else " (not downloading)") + " ===")
     if dry_run:
         for i, days in enumerate(sessions, start=1):
@@ -279,22 +321,28 @@ def run_backfill(start_date: date | None = None, end_date: date | None = None,
                                  pause_seconds=pause_seconds)
             result["downloaded"] += got["succeeded"]
             result["failed"] += got["failed"]
+            result["no_table"] += got.get("no_data", [])
+            remember_no_table(got.get("no_data", []))
             result["loaded"] += run_range(cursor, days[-1])
             cursor = days[-1] + timedelta(days=1)
-            if len(days) >= BACKFILL_EMPTY_SESSION and not got["succeeded"]:
+            if len(got["failed"]) >= BACKFILL_EMPTY_SESSION and not got["succeeded"]:
                 raise RuntimeError(
-                    f"The portal gave no table for any of the {len(days)} days of "
-                    f"{days[0]}..{days[-1]}. Check LVA_USER / LVA_PASSWORD in .env and that "
-                    "the portal opens by hand; what was already downloaded is loaded.")
+                    f"{len(got['failed'])} days of {days[0]}..{days[-1]} failed and none came "
+                    "down. Check LVA_USER / LVA_PASSWORD in .env and that the portal opens by "
+                    "hand; what was already downloaded is loaded.")
     if cursor <= end_date:
         result["loaded"] += run_range(cursor, end_date)
 
     logger.info(
         f"=== prices/lva backfill complete: {len(result['downloaded'])} downloaded, "
-        f"{len(result['failed'])} without a table, {len(result['loaded'])} days loaded ===")
+        f"{len(result['no_table'])} without a table, {len(result['failed'])} failed, "
+        f"{len(result['loaded'])} days loaded ===")
+    if result["no_table"]:
+        logger.info(f"Without a table at the portal (greyed out in its calendar): "
+                    f"{[str(d) for d in sorted(result['no_table'])][:40]}")
     if result["failed"]:
-        logger.info(f"Without a table (holidays, or not published): "
-                    f"{[str(d) for d in sorted(result['failed'])][:40]}")
+        logger.warning(f"Failed, will be asked for again on the next run: "
+                       f"{[str(d) for d in sorted(result['failed'])][:40]}")
     return result
 
 

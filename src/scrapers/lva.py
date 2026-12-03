@@ -308,14 +308,23 @@ def download_range(
             date_item = WebDriverWait(driver, timeout_seconds).until(EC.element_to_be_clickable((By.ID, 'fecha')))
             date_reached = select_date(driver, date_item=date_item, run_date=run_date)
             
-            if not date_reached:
+            if date_reached is False:
+                # The calendar has the day greyed out: no table that day. Not a
+                # failure - asking again will not bring a table.
                 logger.warning(f'No data for {run_date}')
+                day_results[run_date] = 'no_data'
+                continue
+            if not date_reached:
+                # Neither greyed out nor a plain day: the calendar did not
+                # say, so the day is asked for again rather than written
+                # off as a day without a table.
+                logger.warning(f'Could not tell whether {run_date} has data')
                 day_results[run_date] = 'failed'
                 continue
-            
+
             wait_loading(driver)
             wait_rows(driver)
-            
+
             df = get_indices_df(driver, run_date)
             if df.empty:
                 # Not saved, as in download_day: an empty file would read
@@ -338,17 +347,20 @@ def download_range(
     
     driver.close()
 
+    no_data = []
     for run_date, status in day_results.items():
         if status == 'ok':
             succeeded.append(run_date)
         elif status == 'skipped':
             skipped.append(run_date)
+        elif status == 'no_data':
+            no_data.append(run_date)
         else:
             failed.append(run_date)
 
     logger.info(
         f'Range complete: {len(succeeded)} succeeded, '
-        f'{len(failed)} failed, {len(skipped)} skipped.'
+        f'{len(failed)} failed, {len(no_data)} without data, {len(skipped)} skipped.'
     )
 
     if failed:
@@ -357,7 +369,7 @@ def download_range(
             f'Re-run scoped to these dates to retry.'
         )
 
-    return {'succeeded': succeeded, 'failed': failed, 'skipped': skipped}
+    return {'succeeded': succeeded, 'failed': failed, 'skipped': skipped, 'no_data': no_data}
 
 def _diff_against_raw(
     eligible_dates: list[date]

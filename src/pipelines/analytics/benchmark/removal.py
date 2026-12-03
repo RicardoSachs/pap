@@ -1,21 +1,28 @@
 # src/pipelines/analytics/benchmark/removal.py
 # ---------------------------------------------------------------------------
-# Removing a benchmark whole. The definitions writer is append-only by
-# contract (a version is never updated or deleted: test_definitions guards
-# it), so the one operation that does delete lives here, apart, and takes
-# the whole benchmark with it - never a version on its own.
+# Removing a benchmark whole, or one of its versions. The definitions
+# writer is append-only by contract (it never updates or deletes a version:
+# test_definitions guards it), so the operations that do delete live here,
+# apart, and are asked for by name.
 #
-# Same rules as the maintenance script scripts/delete_benchmark.py, which
-# does this from the command line: a benchmark that another one holds as a
-# constituent is refused, and an index entity that carries other series
-# (ensure_benchmark adopts an existing one with the same procode) stays.
+# delete_benchmark: same rules as the maintenance script
+# scripts/delete_benchmark.py, which does this from the command line: a
+# benchmark that another one holds as a constituent is refused, and an
+# index entity that carries other series (ensure_benchmark adopts an
+# existing one with the same procode) stays.
+#
+# delete_version: takes one version out of the history, as if it had never
+# been declared - the way to undo a version saved by mistake, which a
+# correction on top cannot do when its date is wrong. The levels and the
+# valuation carry no version in their key, so they go too and the caller
+# rebuilds them from the versions that remain, in the same transaction.
 # ---------------------------------------------------------------------------
 
 from __future__ import annotations
 
 import logging
 
-from .definitions import PORTFOLIO_TYPE, benchmark
+from .definitions import PORTFOLIO_TYPE, benchmark, versions
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +30,11 @@ logger = logging.getLogger(__name__)
 class BenchmarkInUse(ValueError):
     """The benchmark's level series is a constituent (price or FX leg) of
     another benchmark: removing it would break that one's definition."""
+
+
+class LastVersion(ValueError):
+    """The version is the only one the benchmark has: without it there is
+    nothing to build the index from."""
 
 
 def delete_benchmark(conn, portfolio_id: int) -> dict:
@@ -64,6 +76,10 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
 
     steps = [
         ("benchmark_assignment", "DELETE FROM benchmark_assignment WHERE portfolio_id = %s", pid),
+        # The ex-ante tracking error of a fund against this benchmark (the
+        # Risk page): computed from it, and meaningless without it.
+        ("fact_tracking_error",
+         "DELETE FROM fact_tracking_error WHERE benchmark_portfolio_id = %s", pid),
         ("fact_positions_model", "DELETE FROM fact_positions_model WHERE portfolio_id = %s", pid),
         ("fact_portfolio_valuation", "DELETE FROM fact_portfolio_valuation WHERE portfolio_id = %s", pid),
         ("benchmark_constituent",
@@ -93,3 +109,64 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
             removed["dim_entity"] = cur.rowcount
     logger.info(f"benchmark {bench['procode']} (portfolio_id={pid}) removed: {removed}")
     return {"procode": bench["procode"], "display_name": bench["display_name"], "removed": removed}
+
+
+def removable_version(conn, portfolio_id: int, version_id: int) -> dict:
+    """
+    The version, when it can be removed. Raises LookupError for an unknown
+    benchmark or a version that is not one of its own, and LastVersion when
+    it is the only one. Reads only.
+    """
+    bench = benchmark(conn, portfolio_id)
+    if bench is None or bench["portfolio_type"] != PORTFOLIO_TYPE:
+        raise LookupError(f"No benchmark with portfolio_id {portfolio_id}.")
+    name = bench["display_name"] or bench["procode"]
+    existing = versions(conn, portfolio_id)
+    found = next((v for v in existing if v["version_id"] == version_id), None)
+    if found is None:
+        raise LookupError(f"Version {version_id} is not a version of {name}.")
+    if len(existing) == 1:
+        raise LastVersion(
+            f"Version {version_id} is the only version of {name}: "
+            "remove the benchmark instead.")
+    return found
+
+
+def delete_version(conn, portfolio_id: int, version_id: int) -> dict:
+    """
+    Removes one version of a benchmark: its basket, the holdings
+    materialized under it, and the mention of it in the versions that
+    superseded it. The stored levels and valuation go as well - they were
+    built with this version in the chain and have no version in their key -
+    so the caller MUST rebuild (materialize) before committing; the
+    versions that remain then govern, by the usual rule.
+
+    Raises as removable_version() does. Returns the rows removed per table.
+    The caller commits.
+    """
+    removable_version(conn, portfolio_id, version_id)
+    bench = benchmark(conn, portfolio_id)
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE dim_benchmark_version SET supersedes_version_id = NULL "
+        "WHERE supersedes_version_id = %s", (version_id,))
+    steps = [
+        ("fact_positions_model", "DELETE FROM fact_positions_model WHERE version_id = %s", version_id),
+        ("benchmark_constituent", "DELETE FROM benchmark_constituent WHERE version_id = %s", version_id),
+        ("dim_benchmark_version", "DELETE FROM dim_benchmark_version WHERE version_id = %s", version_id),
+        ("fact_portfolio_valuation",
+         "DELETE FROM fact_portfolio_valuation WHERE portfolio_id = %s", portfolio_id),
+        ("fact_prices", "DELETE FROM fact_prices WHERE series_id = %s", bench["series_id"]),
+    ]
+    removed: dict[str, int] = {}
+    for table, sql, key in steps:
+        if key is None:
+            removed[table] = 0
+            continue
+        cur.execute(sql, (key,))
+        removed[table] = cur.rowcount
+    logger.info(
+        f"benchmark {bench['procode']} (portfolio_id={portfolio_id}): version {version_id} "
+        f"removed: {removed}")
+    return {"procode": bench["procode"], "display_name": bench["display_name"],
+            "version_id": version_id, "removed": removed}

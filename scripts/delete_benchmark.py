@@ -117,6 +117,8 @@ def _delete_benchmark(procode: str, dry_run: bool) -> None:
              "WHERE portfolio_id = %s)", pid),
             ("dim_benchmark_version", "portfolio_id = %s", pid),
             ("benchmark_assignment", "portfolio_id = %s", pid),
+            # The tracking error of a fund against it (the Risk page).
+            ("fact_tracking_error", "benchmark_portfolio_id = %s", pid),
             ("dim_portfolio", "portfolio_id = %s", pid),
             ("fact_prices", "series_id = ANY(%s)", series_ids),
             ("series_registry", "series_id = ANY(%s)", series_ids),

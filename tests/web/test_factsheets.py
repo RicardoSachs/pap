@@ -64,6 +64,17 @@ def test_cumulative_alpha_is_the_house_minus_each_line_in_basis_points():
     assert fs.cumulative_alpha(lines, "NOBODY") == []
 
 
+def test_lines_are_labelled_by_short_names():
+    assert [fs.short_afp(n) for n in ("HABITAT", "INTEGRA", "PRIMA", "PROFUTURO", "PROFUTURO F3")] == [
+        "HAB", "INT", "PRI", "PRO", "PRO"]
+    assert fs.short_benchmark(3) == "BMK3" and fs.short_benchmark(None) == "BMK"
+    lines = [{"name": "HABITAT"}, {"name": "Index A", "benchmark": True}, {"name": "PROFUTURO"}]
+    assert fs.short_names(lines, 2) == {"HABITAT": "HAB", "Index A": "BMK2", "PROFUTURO": "PRO"}
+    # Two benchmarks of one fund in the same chart are told apart.
+    two = fs.short_names(lines + [{"name": "Index B", "benchmark": True}], 2)
+    assert (two["Index A"], two["Index B"]) == ("BMK2a", "BMK2b")
+
+
 def test_the_catalog_is_consistent_and_covers_unit_value_and_benchmarks():
     blocks = fs.catalog()
     assert {b["module"] for b in blocks} == {"SPP Unit Value", "Benchmarks", "Text"}

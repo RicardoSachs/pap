@@ -24,7 +24,7 @@
 import { apiGet } from '../../lib/api';
 import { endLabels, labelValue } from '../../lib/endLabels';
 import {
-  alphaOf, fDate, fmtReturn, operates, houseFirst, shownValue,
+  alphaOf, fDate, fmtReturn, operates, houseFirst, shownValue, shortAfp, shortBenchmark,
 } from '../../lib/spp';
 
 // Proportion of each chart: two per A4 portrait page, with title.
@@ -64,14 +64,22 @@ function paperLayout(title, subtitle) {
   };
 }
 
-async function alphaImage(Plotly, { series, house, cfg, title, subtitle }) {
+async function alphaImage(Plotly, { series, house, cfg, title, subtitle, fund }) {
   const curves = alphaOf(series, house);
   if (!curves.length) return null;
-  const order = houseFirst(cfg, curves.map((c) => c.afp)).filter((a) => a !== house);
-  const data = curves.map((c) => ({
-    x: c.x, y: c.y, type: 'scatter', mode: 'lines', name: c.afp,
-    line: { color: TONES[order.indexOf(c.afp) % TONES.length], width: 2.2 },
-  }));
+  // The competitors in tones of gray; a benchmark in black, dashed.
+  const benchmarks = series.filter((s) => s.benchmark).map((s) => s.afp);
+  const order = houseFirst(cfg, curves.map((c) => c.afp))
+    .filter((a) => a !== house && !benchmarks.includes(a));
+  const data = curves.map((c) => {
+    const bench = benchmarks.indexOf(c.afp);
+    return {
+      x: c.x, y: c.y, type: 'scatter', mode: 'lines', name: c.afp,
+      short: bench >= 0 ? shortBenchmark(fund, bench, benchmarks.length) : shortAfp(c.afp),
+      line: bench >= 0 ? { color: '#000000', width: 2.2, dash: 'dash' }
+        : { color: TONES[order.indexOf(c.afp) % TONES.length], width: 2.2 },
+    };
+  });
   // The name and the last value at the end of every line, as on screen:
   // the legend goes, the labels say what it said.
   const layout = paperLayout(title, subtitle);
@@ -201,7 +209,7 @@ export async function generateReport({ cfg, windows }) {
         const g = seriesPerChart.find((x) => x.f === f && x.label === label);
         const title = `Alpha F${f} · ${label}`;
         const subtitle = `from ${fDate(from)} to ${fDate(date)} · basis points, ${house} minus each AFP`;
-        const img = g ? await alphaImage(Plotly, { series: g.series, house, cfg, title, subtitle }) : null;
+        const img = g ? await alphaImage(Plotly, { series: g.series, house, cfg, title, subtitle, fund: f }) : null;
         if (img) {
           // 'FAST' = Flate: jsPDF stores the PNG uncompressed unless asked.
           doc.addImage(img, 'PNG', M, y, imgWidth, imgHeight, undefined, 'FAST');

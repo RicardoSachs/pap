@@ -14,7 +14,8 @@
 // ---------------------------------------------------------------------------
 
 /**
- * `lines`: Plotly scatter traces ({x, y, name, line.color, line.width}).
+ * `lines`: Plotly scatter traces ({x, y, name, line.color, line.width});
+ * a trace that carries `short` is labelled with it instead of its name.
  * Options:
  *   plotPx     height of the plotting area in pixels (chart height minus
  *              its top and bottom margins)
@@ -44,7 +45,7 @@ export function endLabels(lines, {
 
   const labels = live.map((d) => ({
     anchor: d.y[d.y.length - 1], color: d.line?.color,
-    text: `${d.name}  ${value(d.y[d.y.length - 1])}`, bold: (d.line?.width || 0) > boldOver,
+    text: `${d.short || d.name}  ${value(d.y[d.y.length - 1])}`, bold: (d.line?.width || 0) > boldOver,
   })).sort((a, b) => b.anchor - a.anchor);
   // Top-down: each label at least a line of type under the one above;
   // bottom-up: the stack does not run past the floor.

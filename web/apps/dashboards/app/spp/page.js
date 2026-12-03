@@ -19,6 +19,7 @@ import {
   alphaOf, colorOf, periodWindow, fDate, fmtMetric, fmtReturn,
   grayLine, nInt, metricName, operates as operatesCfg, houseFirst, sign,
   shownValue,
+  shortAfp, shortBenchmark,
 } from '../../lib/spp';
 import SppSeg from '../../components/SppSeg';
 import DataDownload from '../../components/DataDownload';
@@ -210,6 +211,13 @@ export default function SppPanelPage() {
   // one label over the other. Each label starts at its line's last value
   // and the labels are then spread, in the order of the returns, so that
   // neighbours sit a line of type apart.
+  // In the labels an AFP goes by its first three letters and a benchmark
+  // by BMK plus the fund type (BMK3; BMK3a, BMK3b when the fund has several).
+  const shortOf = (t) => {
+    if (!t.benchmark) return shortAfp(t.name);
+    const benchmarks = series.filter((s) => s.benchmark).map((s) => s.afp);
+    return shortBenchmark(fund, benchmarks.indexOf(t.name), benchmarks.length);
+  };
   const endLabel = (name, y) => {
     if (y == null) return '';
     const value = scale === 'alpha' ? `${y >= 0 ? '+' : ''}${y.toFixed(1)} bps`
@@ -295,7 +303,7 @@ export default function SppPanelPage() {
       .filter((t) => t.y?.length && t.y[t.y.length - 1] != null)
       .map((t) => ({
         name: t.name, anchor: t.y[t.y.length - 1], color: t.line?.color,
-        text: endLabel(t.name, t.y[t.y.length - 1]),
+        text: endLabel(shortOf(t), t.y[t.y.length - 1]),
       }))
       .sort((a, b) => b.anchor - a.anchor);
     labels.forEach((l, i) => { l.y = i ? Math.min(l.anchor, labels[i - 1].y - gap) : l.anchor; });
@@ -377,7 +385,7 @@ export default function SppPanelPage() {
         if (d < min) min = d;
         return d;
       });
-      return { name: t.name, x: t.x, y, min, color: t.line?.color, dash: t.line?.dash, isHouse: t.name === house };
+      return { name: t.name, short: shortOf(t), x: t.x, y, min, color: t.line?.color, dash: t.line?.dash, isHouse: t.name === house };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [traces, scale, house]);
@@ -396,7 +404,7 @@ export default function SppPanelPage() {
   const ddLabels = [
     { text: 'DRAWDOWN', y: 0.95, color: ct.muted, size: 11 },
     ...drawdown.map((d, i) => ({
-      text: `${d.name} max ${(d.min * 100).toFixed(1).replace('-', '−')}%`,
+      text: `${d.short} max ${(d.min * 100).toFixed(1).replace('-', '−')}%`,
       y: 0.62 - i * 0.3, color: d.isHouse ? d.color : ct.text, size: 12,
     })),
   ].map((l) => ({

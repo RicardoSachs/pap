@@ -12,7 +12,9 @@
 #     days that were already on disk, each loaded once
 #   - without a start it continues from the last date loaded, and a
 #     feed never loaded refuses to guess one
-#   - a session that brings nothing stops the backfill
+#   - a session where the days FAIL and none comes down stops the
+#     backfill; days the portal has no table for (holidays) do not, and
+#     are remembered so they are not asked for again
 #   - a dry run touches nothing
 # ---------------------------------------------------------------
 
@@ -52,7 +54,8 @@ def portal(monkeypatch):
     import src.configs.machine_config as machine
     import src.scrapers.lva as scraper
 
-    state = {"disk": set(), "holidays": set(), "calls": [], "loaded_through": None}
+    state = {"disk": set(), "holidays": set(), "broken": False, "known": set(),
+             "calls": [], "loaded_through": None}
 
     class Path:
         def __init__(self, d):
@@ -63,10 +66,13 @@ def portal(monkeypatch):
 
     def download_range(start, end, timeout_seconds=10, pause_seconds=0.0):
         days = [d for d in lva.plan_range(start, end, lambda d: d in state["disk"])["missing"]]
+        state["calls"].append(("download", start, end, pause_seconds))
+        if state["broken"]:
+            return {"succeeded": [], "failed": days, "skipped": [], "no_data": []}
         ok = [d for d in days if d not in state["holidays"]]
         state["disk"].update(ok)
-        state["calls"].append(("download", start, end, pause_seconds))
-        return {"succeeded": ok, "failed": [d for d in days if d in state["holidays"]], "skipped": []}
+        return {"succeeded": ok, "failed": [], "skipped": [],
+                "no_data": [d for d in days if d in state["holidays"]]}
 
     def run_range(start, end):
         state["calls"].append(("load", start, end))
@@ -78,6 +84,8 @@ def portal(monkeypatch):
     monkeypatch.setattr(calendar, "prev_business_day", lambda d: dt.date(2026, 11, 20))
     monkeypatch.setattr(lva, "run_range", run_range)
     monkeypatch.setattr(lva, "last_loaded_date", lambda: state["loaded_through"])
+    monkeypatch.setattr(lva, "known_no_table", lambda: set(state["known"]))
+    monkeypatch.setattr(lva, "remember_no_table", lambda days, today=None: state["known"].update(days))
     return state
 
 
@@ -94,7 +102,8 @@ def test_a_backfill_downloads_in_sessions_and_loads_each_stretch_once(portal):
         ("load", dt.date(2026, 11, 7), dt.date(2026, 11, 13)),
     ]
     assert (out["eligible"], out["on_disk"], out["missing"]) == (10, 2, 8)
-    assert out["failed"] == [dt.date(2026, 11, 5)]
+    assert out["no_table"] == [dt.date(2026, 11, 5)] and out["failed"] == []
+    assert portal["known"] == {dt.date(2026, 11, 5)}
     assert len(out["downloaded"]) == 7
     assert out["loaded"] == [dt.date(2026, 11, d) for d in (2, 3, 4, 6, 9, 10, 11, 12, 13)]
 
@@ -132,11 +141,37 @@ def test_days_on_disk_are_loaded_without_opening_the_browser(portal):
     assert portal["calls"] == [("load", dt.date(2026, 11, 16), dt.date(2026, 11, 20))]
 
 
-def test_a_session_that_brings_nothing_stops_the_backfill(portal):
-    portal["holidays"] = {dt.date(2026, 11, d) for d in range(2, 21)}     # a broken login looks like this
+def test_a_session_where_every_day_fails_stops_the_backfill(portal):
+    portal["broken"] = True                                               # a broken login looks like this
     with pytest.raises(RuntimeError, match="LVA_USER"):
         lva.run_backfill(MON, chunk_days=5)
     assert [c[0] for c in portal["calls"]] == ["download", "load"]        # stopped after the first session
+
+
+def test_holidays_do_not_stop_a_backfill_and_are_not_asked_for_again(portal):
+    week = [dt.date(2026, 11, d) for d in (2, 3, 4, 5, 6)]
+    portal["holidays"] = set(week)                                        # a whole session of holidays
+    out = lva.run_backfill(MON, dt.date(2026, 11, 10), chunk_days=5)
+    assert out["no_table"] == week and len(out["downloaded"]) == 2        # went on to the 9th and 10th
+    assert [c[0] for c in portal["calls"]] == ["download", "load", "download", "load"]
+
+    portal["calls"].clear()
+    again = lva.run_backfill(MON, dt.date(2026, 11, 10))
+    assert (again["missing"], again["known_no_table"]) == (0, 5)
+    assert [c[0] for c in portal["calls"]] == ["load"]                    # nothing to ask the portal for
+
+
+def test_only_settled_days_are_written_down_as_without_table(tmp_path, monkeypatch):
+    monkeypatch.setattr(lva, "NO_TABLE_FILE", tmp_path / "lva" / "sin_tabla.txt")
+    today = dt.date(2026, 12, 3)
+    assert lva.known_no_table() == set()
+    new = lva.remember_no_table([dt.date(2026, 10, 8), dt.date(2026, 12, 1)], today)
+    assert new == 1 and lva.known_no_table() == {dt.date(2026, 10, 8)}    # 1/12 may not be published yet
+    assert lva.remember_no_table([dt.date(2026, 10, 8), dt.date(2026, 7, 28)], today) == 1
+    assert lva.NO_TABLE_FILE.read_text(encoding="utf-8") == "2026-07-28\n2026-10-08\n"
+    plan = lva.plan_range(dt.date(2026, 10, 7), dt.date(2026, 10, 9), lambda d: False, lva.known_no_table())
+    assert plan["no_table"] == [dt.date(2026, 10, 8)]
+    assert plan["missing"] == [dt.date(2026, 10, 7), dt.date(2026, 10, 9)]
 
 
 def test_a_dry_run_touches_nothing(portal):

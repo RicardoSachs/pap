@@ -5,6 +5,7 @@
 # 'benchmark') - definition, materialized facts and level series.
 #
 # Deletes in FK dependency order, one transaction per procode:
+#   0. fact_tracking_error history against it          (derived)
 #   1. fact_positions_model, fact_portfolio_valuation   (materialized)
 #   2. benchmark_constituent, dim_benchmark_version     (definition)
 #   3. benchmark_assignment
@@ -109,6 +110,9 @@ def _delete_benchmark(procode: str, dry_run: bool) -> None:
         )
 
         steps = [
+            # The tracking-error history measured against it (either side
+            # of the pair): derived, recomputable, meaningless without it.
+            ("fact_tracking_error", "%s IN (portfolio_id, benchmark_portfolio_id)", pid),
             ("fact_positions_model", "portfolio_id = %s", pid),
             ("fact_portfolio_valuation", "portfolio_id = %s", pid),
             ("benchmark_constituent",

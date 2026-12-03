@@ -22,12 +22,16 @@ import { apiGet } from '../../lib/api';
 import { downloadCsv } from '../../lib/csv';
 import { useDashboard } from '../../components/DashboardProvider';
 import SecuritySearch from '../../components/SecuritySearch';
+import SppSeg from '../../components/SppSeg';
 import { fmtDisplay } from '../../lib/period';
 import { useThemeVersion } from '../../lib/theme';
+import '../styles/widgets.css';
 
 const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
 
 const PLEX = "var(--font-plex), 'IBM Plex Mono', monospace";
+// Raw = prices as stored (price return); Adjusted = vw_prices_adjusted (total return).
+const PRICE_MODES = [['Raw', false], ['Adjusted', true]];
 const PALETTE = ['#5B8CFF', '#2DD4A0', '#F5A623', '#F06580', '#C9A84C', '#8892A4'];
 const MAX_SECURITIES = 6;
 
@@ -68,6 +72,8 @@ export default function ComparacionPage() {
   const [popoverDate, setPopoverDate] = useState('');
   const [popoverErr, setPopoverErr] = useState({});
   const [sort, setSort] = useState('desc'); // table Date sort: 'desc' | 'asc' | null
+  const [adjusted, setAdjusted] = useState(false); // dividend/split-adjusted prices -> total return
+  const retLabel = adjusted ? 'Total Return' : 'Price Return';
   const chartWrapRef = useRef(null);
   const gdRef = useRef(null);
   const ctxMenuRef = useRef(null);
@@ -91,7 +97,7 @@ export default function ComparacionPage() {
   useEffect(() => {
     if (!securities.length) { setSeriesData({}); return undefined; }
     let cancelled = false;
-    Promise.all(securities.map((s) => apiGet(`/api/prices?entity_id=${s.entity_id}&from=${range.from}&to=${range.to}`).then((d) => ({ s, d })).catch(() => ({ s, d: null }))))
+    Promise.all(securities.map((s) => apiGet(`/api/prices?entity_id=${s.entity_id}&from=${range.from}&to=${range.to}&adjusted=${adjusted}`).then((d) => ({ s, d })).catch(() => ({ s, d: null }))))
       .then((results) => {
         if (cancelled) return;
         const map = {};
@@ -103,7 +109,7 @@ export default function ComparacionPage() {
         setSeriesData(map);
       });
     return () => { cancelled = true; };
-  }, [secKey, range.from, range.to]);
+  }, [secKey, range.from, range.to, adjusted]);
 
   // per-comparison-set annotation store (keyed by the sorted tickers)
   const annoKey = `cmpAnno:${securities.map((s) => s.ticker).slice().sort().join('|')}`;
@@ -129,7 +135,7 @@ export default function ComparacionPage() {
   }, [popover]);
 
   // a new comparison window resets transient chart state
-  useEffect(() => { setXRange(null); setHover(null); setAnalysing(false); setPointA(null); setPointB(null); setAnalysis(null); }, [secKey, range.from, range.to]);
+  useEffect(() => { setXRange(null); setHover(null); setAnalysing(false); setPointA(null); setPointB(null); setAnalysis(null); }, [secKey, range.from, range.to, adjusted]);
 
   const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
   const cumOf = (base, price) => ((base && price != null) ? (price / base - 1) * 100 : null);
@@ -384,7 +390,7 @@ export default function ComparacionPage() {
   const cmpToolsRef = useRef(null);
   // table columns: per security a Price + Cum Ret pair
   const COLS = securities.flatMap((s) => [
-    { key: `${s.entity_id}-price`, label: 'Price', type: 'price', sec: s },
+    { key: `${s.entity_id}-price`, label: adjusted ? 'Adj Price' : 'Price', type: 'price', sec: s },
     { key: `${s.entity_id}-cum`, label: 'Cum Ret', type: 'cum', sec: s },
   ]);
   useEffect(() => { setCmpVisible(new Set(COLS.map((c) => c.key))); }, [secKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -444,6 +450,9 @@ export default function ComparacionPage() {
             <button type="button" className="btn" onClick={() => { if (securities.length >= MAX_SECURITIES) { setMaxMsg(true); } else { setAdding(true); } }}>+ Add</button>
           )}
           {maxMsg && <span className="pc-max-msg">Maximum 6 securities</span>}
+          <div style={{ marginLeft: 'auto' }} title="Adjusted: back-adjusted for dividends and splits, as of today (total return)">
+            <SppSeg items={PRICE_MODES} value={adjusted} onChange={setAdjusted} />
+          </div>
         </div>
       </div>
 
@@ -459,13 +468,13 @@ export default function ComparacionPage() {
               <div className="pc-card-div" />
               {c.insufficient ? (
                 <>
-                  <div className="pc-card-row"><span className="pc-card-lbl">Total Return</span><span className="pc-card-big">—</span></div>
+                  <div className="pc-card-row"><span className="pc-card-lbl">{retLabel}</span><span className="pc-card-big">—</span></div>
                   <div className="pc-card-row"><span className="pc-card-lbl">Annualized</span><span className="pc-card-big">—</span></div>
                   <div className="pc-card-note">Insufficient data</div>
                 </>
               ) : (
                 <>
-                  <div className="pc-card-row"><span className="pc-card-lbl">Total Return</span><span className={`pc-card-big ${c.totalRet >= 0 ? 'pos' : 'neg'}`}>{sgn(c.totalRet)}</span></div>
+                  <div className="pc-card-row"><span className="pc-card-lbl">{retLabel}</span><span className={`pc-card-big ${c.totalRet >= 0 ? 'pos' : 'neg'}`}>{sgn(c.totalRet)}</span></div>
                   <div className="pc-card-row"><span className="pc-card-lbl">Annualized</span><span className={`pc-card-big ${c.annual >= 0 ? 'pos' : 'neg'}`}>{sgn1(c.annual)}</span></div>
                   <div className="pc-card-div" />
                   <div className="pc-card-se"><span className="pc-card-lbl">Start</span><span className="pc-card-price">{c.start.price.toFixed(2)}</span><span className="pc-card-date">{fmtDisplay(c.start.date)}</span></div>
@@ -504,7 +513,7 @@ export default function ComparacionPage() {
                   shapes: abShapes,
                   showlegend: false,
                   xaxis: { title: '', hoverformat: '%Y-%m-%d', ...X_SPIKE, ...(xRange ? { range: xRange, autorange: false } : { autorange: true }) },
-                  yaxis: { title: 'Cumulative Return (%)', zeroline: true, ...Y_SPIKE },
+                  yaxis: { title: `Cumulative ${retLabel} (%)`, zeroline: true, ...Y_SPIKE },
                 }}
               />
 

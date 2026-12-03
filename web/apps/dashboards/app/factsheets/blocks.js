@@ -12,7 +12,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { colorOf, GRAY_HEX } from '../../lib/spp';
+import { benchmarkInk, colorOf, GRAY_HEX } from '../../lib/spp';
 import { endLabels, labelValue } from '../../lib/endLabels';
 import { chartTheme } from '../../lib/theme';
 
@@ -47,14 +47,20 @@ const afpName = (name) => String(name).replace(/ F\d$/, '');
  * labels a line of type apart; `compact` (a narrow block) thins the date
  * axis. The room the labels need on the right comes back as `labelMargin`.
  */
-export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false } = {}) {
+export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false, nticks = 0 } = {}) {
   const t = paper ? { muted: '#666666', text: '#222222' } : chartTheme();
   let extra = 0;
   const colorFor = (tr) => {
+    // A benchmark in black (the text color on the dark theme); an AFP in its
+    // own color; the house's own series (its alpha) in the house's.
+    if (tr.benchmark) return benchmarkInk(paper);
     const c = colorOf(cfg, afpName(tr.name), true);
     if (c !== GRAY_HEX) return c;
-    if (paper) return tr.house ? PAPER_HOUSE : PAPER_EXTRA[extra++ % PAPER_EXTRA.length];
-    return SCREEN_EXTRA[extra++ % SCREEN_EXTRA.length];
+    if (tr.house) {
+      const own = colorOf(cfg, cfg?.house, true);
+      return own !== GRAY_HEX ? own : (paper ? PAPER_HOUSE : SCREEN_EXTRA[0]);
+    }
+    return (paper ? PAPER_EXTRA : SCREEN_EXTRA)[extra++ % 3];
   };
   const width = paper ? 2.4 : 1.7;
   const data = (block.traces || []).map((tr) => (tr.type === 'histogram' ? {
@@ -62,7 +68,7 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false 
     marker: { color: paper ? '#b8c0ca' : 'rgba(128, 138, 152, 0.45)' },
     hovertemplate: `%{x}${block.x_suffix || ''}  ·  %{y}<extra></extra>`,
   } : {
-    x: tr.x, y: tr.y, type: 'scatter', mode: 'lines', name: tr.name,
+    x: tr.x, y: tr.y, type: 'scatter', mode: 'lines', name: tr.name, short: tr.short,
     line: { color: colorFor(tr), width: tr.house ? width * 1.5 : width, dash: tr.dash || 'solid' },
     hovertemplate: `<b>${tr.name}</b>  %{y:,.2f}${block.y_suffix || ''}<extra></extra>`,
   }));
@@ -117,6 +123,7 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false 
     // Level date labels, fewer in a narrow block: tilted they eat the chart.
     layout.xaxis.tickangle = 0;
     if (compact) { layout.xaxis.nticks = 3; layout.xaxis.tickformat = '%b %y'; }
+    else if (nticks) layout.xaxis.nticks = nticks;
     layout.showlegend = false;
     layout.annotations = [...annotations, ...labelled.annotations];
   }
@@ -168,7 +175,8 @@ export function BlockView({ block, cfg, height = 'normal', width = 'full' }) {
     const px = CHART_PX[height] || CHART_PX.normal;
     const margin = { l: 58 + 7 * (block.y_suffix || '').length, t: 22, b: 46 };
     const { data, layout, labelMargin } = plotOf(block, {
-      cfg, plotPx: px - margin.t - margin.b, compact: width === 'third' });
+      cfg, plotPx: px - margin.t - margin.b, compact: width === 'third',
+      nticks: { half: 5, two_thirds: 7 }[width] || 0 });
     body = (
       <PlotlyChart data={data} style={{ width: '100%', height: px }}
         layout={{ ...layout, margin: { ...margin, r: Math.max(16, labelMargin) } }} />

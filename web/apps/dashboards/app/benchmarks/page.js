@@ -22,7 +22,7 @@ import { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { apiGet } from '../../lib/api';
 import {
-  WINDOWS, colorOf, periodWindow, windowStart, fDate, fTime, fmtReturn, grayLine, nInt, sign,
+  WINDOWS, benchmarkInk, colorOf, shortAfp, shortBenchmark, periodWindow, windowStart, fDate, fTime, fmtReturn, grayLine, nInt, sign,
   shownValue,
 } from '../../lib/spp';
 import DataDownload from '../../components/DataDownload';
@@ -227,7 +227,7 @@ export default function BenchmarksPanelPage() {
 
   const rollTraces = useMemo(() => (rolling?.series || []).filter((s) => s.points.length).map((s) => ({
     x: s.points.map((p) => p[0]), y: s.points.map((p) => p[1] * 100),
-    type: 'scatter', mode: 'lines', name: s.afp,
+    type: 'scatter', mode: 'lines', name: s.afp, short: shortAfp(s.afp),
     line: { color: colorOf(cfg, s.afp, true) || grayLine(0.8), width: s.house ? 2.6 : 1.6 },
     hovertemplate: `<b>${s.afp}</b>  %{y:,.2f}%<extra></extra>`,
   })), [rolling, cfg]);
@@ -256,7 +256,10 @@ export default function BenchmarksPanelPage() {
     const out = [{
       x: windowed.map((p) => p[0]), y: rebase(windowed),
       type: 'scatter', mode: 'lines', name: current?.display_name || selected,
-      line: { color: ct.brand, width: 2.6 },
+      short: shortBenchmark(fund),
+      // The index in black (the theme's text color on the dark theme), the
+      // fund in the house's color.
+      line: { color: benchmarkInk(), width: 2.6 },
       hovertemplate: `<b>${current?.display_name || selected}</b>  %{y:,.4f}<extra></extra>`,
     }];
     // The overlay only makes sense rebased: a cuota of 280 and an index of
@@ -269,8 +272,8 @@ export default function BenchmarksPanelPage() {
       out[0].x = bp.map((p) => p[0]); out[0].y = rebase(bp);
       out.push({
         x: hp.map((p) => p[0]), y: rebase(hp),
-        type: 'scatter', mode: 'lines', name: `${houseName} F${fund}`,
-        line: { color: colorOf(cfg, houseName, true) || grayLine(0.8), width: 1.8, dash: 'dot' },
+        type: 'scatter', mode: 'lines', name: `${houseName} F${fund}`, short: shortAfp(houseName),
+        line: { color: colorOf(cfg, houseName, true) || grayLine(0.8), width: 2 },
         hovertemplate: `<b>${houseName} F${fund}</b>  %{y:,.4f}<extra></extra>`,
       });
     }
@@ -299,6 +302,7 @@ export default function BenchmarksPanelPage() {
   const alphaTraces = aPoints.length ? [{
     x: aPoints.map((p) => p[0]), y: aPoints.map((p) => p[1] * 100),
     type: 'scatter', mode: 'lines', name: `Alpha vs ${alpha.reference}`,
+    short: `${shortAfp(houseName)} vs ${against === 'benchmark' ? shortBenchmark(fund) : shortAfp(against)}`,
     line: { color: houseLine, width: 2.2 },
     hovertemplate: '<b>Alpha</b>  %{y:+,.2f}%<extra></extra>',
   }] : [];
@@ -388,7 +392,7 @@ export default function BenchmarksPanelPage() {
               : <p className="page-sub dim">No computed levels for this benchmark: declare a version and rebuild in <b>Registry</b>.</p>}
           {traces.length > 0 && (
             <p className="page-sub dim" style={{ textAlign: 'center', margin: '6px 0 0' }}>
-              {footer}{scale === 'base' && house?.length ? ` · ${houseName} F${fund} dotted, from the first common date` : ''}
+              {footer}{scale === 'base' && house?.length ? ` · ${houseName} F${fund} in its color, from the first common date` : ''}
             </p>
           )}
         </div>

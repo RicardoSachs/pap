@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import re
 
 import pandas as pd
 from psycopg.types.json import Jsonb
@@ -152,6 +153,26 @@ def tone(v, scale: float = 10000, digits: int = 1):
         return None
     x = round(v * scale, digits)
     return "pos" if x > 0 else ("neg" if x < 0 else None)
+
+
+def short_afp(name) -> str:
+    """An AFP in a label at the end of a line: its first three letters
+    (HAB, INT, PRI, PRO); 'PROFUTURO F3' is PRO too."""
+    return re.sub(r" F\d$", "", str(name or ""))[:3].upper()
+
+
+def short_benchmark(fund, index: int = 0, count: int = 1) -> str:
+    """A benchmark in a label: BMK plus the fund type it is assigned to
+    (BMK3); several of one fund in a chart take a letter (BMK3a, BMK3b)."""
+    return f"BMK{'' if fund is None else fund}" + (chr(97 + index) if count > 1 else "")
+
+
+def short_names(lines: list[dict], fund) -> dict:
+    """{name: short name} of the lines of one chart. `lines`: dicts with
+    'name' and a truthy 'benchmark' on the benchmarks. PURE."""
+    benchmarks = [s["name"] for s in lines if s.get("benchmark")]
+    return {s["name"]: (short_benchmark(fund, benchmarks.index(s["name"]), len(benchmarks))
+                        if s.get("benchmark") else short_afp(s["name"])) for s in lines}
 
 
 def rebase(lines: list[dict]) -> list[dict]:
@@ -359,10 +380,12 @@ def spp_unit_value_chart(ctx: Context, params: dict) -> dict:
     based = rebase(lines)
     if not based:
         raise BlockError("No unit values in the period.")
+    short = short_names(based, ctx.fund)
     return {"kind": "chart",
             "subtitle": f"Fund {ctx.fund} · {period} · {fmt_date(based[0]['points'][0][0])} to {fmt_date(end)}",
-            "traces": [_line(s["name"], s["points"], s["name"] == ctx.house,
-                             dash="dot" if s["benchmark"] else None) for s in based],
+            "traces": [_line(s["name"], s["points"], s["name"] == ctx.house, short=short[s["name"]],
+                             benchmark=s["benchmark"], dash="dot" if s["benchmark"] else None)
+                       for s in based],
             "y_title": "Base 100", "note": "Every line starts at 100 on the first date all of them have."}
 
 
@@ -374,11 +397,12 @@ def spp_alpha_chart(ctx: Context, params: dict) -> dict:
     curves = cumulative_alpha(lines, ctx.house)
     if not curves:
         raise BlockError("Not enough data in the period for an alpha.")
+    short = short_names(curves, ctx.fund)
     return {"kind": "chart",
             "subtitle": f"{ctx.house} F{ctx.fund} minus each one · {period} · "
                         f"{fmt_date(curves[0]['points'][0][0])} to {fmt_date(end)}",
-            "traces": [_line(s["name"], s["points"], dash="dot" if s["benchmark"] else None)
-                       for s in curves],
+            "traces": [_line(s["name"], s["points"], short=short[s["name"]], benchmark=s["benchmark"],
+                             dash="dot" if s["benchmark"] else None) for s in curves],
             "y_title": "Cumulative alpha (bps)", "y_suffix": " bps", "zero": True,
             "note": "Above zero the house is ahead of that line since the start of the period."}
 
@@ -463,8 +487,9 @@ def bench_level_chart(ctx: Context, params: dict) -> dict:
         raise BlockError(f"{b['display_name']} has no levels in the period.")
     return {"kind": "chart",
             "subtitle": f"{period} · {fmt_date(based[0]['points'][0][0])} to {fmt_date(end)}",
-            "traces": [_line(s["name"], s["points"], not s["benchmark"],
-                             dash="dot" if s["benchmark"] else None) for s in based],
+            "traces": [_line(s["name"], s["points"], not s["benchmark"], benchmark=s["benchmark"],
+                             short=short_benchmark(b.get("fund")) if s["benchmark"] else short_afp(s["name"]))
+                       for s in based],
             "y_title": "Base 100"}
 
 
@@ -522,7 +547,7 @@ def bench_rolling_te(ctx: Context, params: dict) -> dict:
     start, end, period = ctx.span(params)
     window = _window(params)
     data = benchmarks.rolling_te(b["procode"], window, start, end)
-    traces = [_line(s["afp"], [[d, v * 100] for d, v in s["points"]], s["house"])
+    traces = [_line(s["afp"], [[d, v * 100] for d, v in s["points"]], s["house"], short=short_afp(s["afp"]))
               for s in data["series"] if s["points"]]
     if not traces:
         raise BlockError(f"Not enough common history for a window of {window} days in {period}.")
@@ -560,9 +585,12 @@ def _sigma_rules(stats: dict, axis: str) -> list[dict]:
        params=[P_BENCH, P_AGAINST, P_WINDOW, P_PERIOD])
 def bench_rolling_alpha(ctx: Context, params: dict) -> dict:
     data, window, period = _alpha(ctx, params)
+    against = (short_benchmark(data["fund"]) if data["against"] == benchmarks.AGAINST_BENCHMARK
+               else short_afp(data["against"]))
     return {"kind": "chart",
             "traces": [_line(f"Alpha vs {data['reference']}",
-                             [[d, v * 100] for d, v in data["points"]], True)],
+                             [[d, v * 100] for d, v in data["points"]], True,
+                             short=f"{short_afp(data['house'])} vs {against}")],
             "rules": _sigma_rules(data["stats"], "y"), "zero": True,
             "y_title": f"Alpha over {window} days", "y_suffix": "%",
             "subtitle": f"{data['house']} F{data['fund']} vs {data['reference']} · "

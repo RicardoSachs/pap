@@ -30,6 +30,7 @@ import SppSeg from '../../components/SppSeg';
 import { useDashboard } from '../../components/DashboardProvider';
 import { useModule } from '../../components/ModuleContext';
 import { chartTheme } from '../../lib/theme';
+import { endLabels, labelValue } from '../../lib/endLabels';
 
 const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
 
@@ -314,6 +315,15 @@ export default function BenchmarksPanelPage() {
   const fmtSigned = (v) => (v == null ? '-'
     : `${v > 0 ? '+' : ''}${(v * 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
   const fmtSigma = (z) => `${z > 0 ? '+' : z < 0 ? '−' : ''}${Math.abs(z).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}σ`;
+  // The name and the last value at the end of every line, in the three line
+  // charts of the page. Each needs the height of its plotting area (chart
+  // height minus top and bottom margins) to keep the labels apart.
+  const levelLabels = endLabels(traces, { plotPx: 560 - 10 - 60, value: labelValue(2), boldOver: 2 });
+  const rollLabels = endLabels(rollTraces, {
+    plotPx: 420 - 10 - 60, value: labelValue(2, '%'), boldOver: 2, includeY: [0] });
+  const alphaLabels = endLabels(alphaTraces, {
+    plotPx: 400 - 10 - 50, value: labelValue(2, '%', true), boldOver: 2,
+    includeY: [0, ...sigmaRules.map((r) => r.at)] });
   const fileName = (t) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
@@ -364,10 +374,11 @@ export default function BenchmarksPanelPage() {
               data={traces}
               style={{ width: '100%', height: 560 }}
               layout={{
-                margin: { l: 70, r: 20, t: 10, b: 60 },
-                hovermode: 'x unified',
-                xaxis: { hoverformat: '%d %b %Y' },
-                yaxis: { type: 'linear', title: scale === 'base' ? 'Base 100' : 'Level' },
+                margin: { l: 70, r: Math.max(20, levelLabels.margin), t: 10, b: 60 },
+                hovermode: 'x unified', showlegend: false,
+                xaxis: { hoverformat: '%d %b %Y', range: levelLabels.xRange },
+                yaxis: { type: 'linear', title: scale === 'base' ? 'Base 100' : 'Level', range: levelLabels.yRange },
+                annotations: levelLabels.annotations,
               }}
             />
           ) : !selected
@@ -536,10 +547,11 @@ export default function BenchmarksPanelPage() {
               data={rollTraces}
               style={{ width: '100%', height: 420 }}
               layout={{
-                margin: { l: 70, r: 20, t: 10, b: 60 },
-                hovermode: 'x unified',
-                xaxis: { hoverformat: '%d %b %Y' },
-                yaxis: { type: 'linear', title: 'Tracking error (annualized)', ticksuffix: '%', rangemode: 'tozero' },
+                margin: { l: 70, r: Math.max(20, rollLabels.margin), t: 10, b: 60 },
+                hovermode: 'x unified', showlegend: false,
+                xaxis: { hoverformat: '%d %b %Y', range: rollLabels.xRange },
+                yaxis: { type: 'linear', title: 'Tracking error (annualized)', ticksuffix: '%', range: rollLabels.yRange },
+                annotations: rollLabels.annotations,
               }}
             />
             <p className="page-sub dim" style={{ margin: '6px 0 0' }}>
@@ -590,15 +602,19 @@ export default function BenchmarksPanelPage() {
                 data={alphaTraces}
                 style={{ width: '100%', height: 400 }}
                 layout={{
-                  margin: { l: 70, r: 46, t: 10, b: 50 },
+                  margin: { l: 70, r: Math.max(20, alphaLabels.margin), t: 10, b: 50 },
                   hovermode: 'x unified', showlegend: false,
-                  xaxis: { hoverformat: '%d %b %Y' },
-                  yaxis: { type: 'linear', title: `Alpha over ${nInt(alphaWin.value)} days`, ticksuffix: '%', zeroline: true },
+                  xaxis: { hoverformat: '%d %b %Y', range: alphaLabels.xRange },
+                  yaxis: { type: 'linear', title: `Alpha over ${nInt(alphaWin.value)} days`, ticksuffix: '%', zeroline: true,
+                    range: alphaLabels.yRange },
                   shapes: sigmaRules.map((r) => ({
                     type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: r.at, y1: r.at, line: r.line })),
-                  annotations: sigmaRules.map((r) => ({
-                    xref: 'paper', x: 1, xanchor: 'left', yref: 'y', y: r.at, text: sigmaLabel(r.k),
-                    showarrow: false, font: { size: 10, color: ct.muted } })),
+                  // The rules are named on the left, over each one: the right
+                  // margin belongs to the label at the end of the line.
+                  annotations: [...sigmaRules.map((r) => ({
+                    xref: 'paper', x: 0, xanchor: 'left', xshift: 4, yref: 'y', y: r.at, yanchor: 'bottom',
+                    text: sigmaLabel(r.k), showarrow: false, font: { size: 10, color: ct.muted } })),
+                  ...alphaLabels.annotations],
                 }}
               />
               <PlotlyChart

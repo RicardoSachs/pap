@@ -22,6 +22,7 @@
 'use client';
 
 import { apiGet } from '../../lib/api';
+import { endLabels, labelValue } from '../../lib/endLabels';
 import {
   alphaOf, fDate, fmtReturn, operates, houseFirst, shownValue,
 } from '../../lib/spp';
@@ -71,7 +72,20 @@ async function alphaImage(Plotly, { series, house, cfg, title, subtitle }) {
     x: c.x, y: c.y, type: 'scatter', mode: 'lines', name: c.afp,
     line: { color: TONES[order.indexOf(c.afp) % TONES.length], width: 2.2 },
   }));
-  return Plotly.toImage({ data, layout: paperLayout(title, subtitle) },
+  // The name and the last value at the end of every line, as on screen:
+  // the legend goes, the labels say what it said.
+  const layout = paperLayout(title, subtitle);
+  const labels = endLabels(data, {
+    plotPx: HEIGHT_PX - layout.margin.t - layout.margin.b, value: labelValue(1, ' bps', true),
+    size: 22, charPx: 0.56, shift: 10, pad: 16, includeY: [0] });
+  if (labels.annotations.length) {
+    layout.showlegend = false;
+    layout.annotations = labels.annotations;
+    layout.margin = { ...layout.margin, r: Math.max(layout.margin.r, labels.margin), b: 70 };
+    layout.yaxis = { ...layout.yaxis, range: labels.yRange };
+    if (labels.xRange) layout.xaxis = { ...layout.xaxis, range: labels.xRange };
+  }
+  return Plotly.toImage({ data, layout },
     // scale 1.2 is enough to print; at 1.5 and uncompressed, eight charts
     // made a 40 MB PDF.
     { format: 'png', width: WIDTH_PX, height: HEIGHT_PX, scale: 1.2 });

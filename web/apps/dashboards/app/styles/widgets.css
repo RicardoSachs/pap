@@ -125,6 +125,19 @@
 /* Benchmarks · Panel: the return windows. One fixed grid, the name column
    set and every window an equal share; under the minimum width the wrapper
    scrolls instead of clipping digits (the SPP windows table's rule). */
+/* Benchmarks panel: the constituents behind the index, one row per series. */
+.bm-parts table { width: 100%; }
+.bm-parts th, .bm-parts td { padding: 8px 8px; }
+.bm-parts th.bm-name, .bm-parts td.bm-name { text-align: left; white-space: normal; }
+.bm-parts td.num { white-space: nowrap; }
+.bm-parts tr.bm-parts-head td {
+  text-align: left; font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--text-secondary); border-top: 2px solid var(--s4);
+}
+.bm-swatch {
+  display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px;
+  vertical-align: baseline;
+}
 .bm-windows table { table-layout: fixed; width: 100%; min-width: 1240px; }
 .bm-windows col.bm-col-name { width: 170px; }
 .bm-windows th, .bm-windows td { padding: 8px 6px; }

@@ -745,6 +745,219 @@ def rolling_alpha(procode: str, window: int = ROLLING_WINDOW_DEFAULT,
     return out
 
 
+# ---- The Panel: the constituents behind the index ----------------------------
+# The index is one line; what it is made of is several, and a hole in one
+# of them does not show in the index - the chain carries the last quote
+# forward and prints a level anyway. This read puts every constituent next
+# to the index over the chart's window, priced the way the materialization
+# prices it (conversion legs folded in, total return through the adjustment
+# factors) and rebased with the index, and counts for each series the
+# index dates it did not quote on and the stretches it went without a quote.
+
+# A stretch between two quotes longer than this many calendar days is
+# called out: a long weekend with a holiday on each side is 5.
+LONG_GAP_DAYS = 5
+
+
+def quote_gaps(quotes: list, grid: list, long_days: int = LONG_GAP_DAYS) -> dict:
+    """
+    How one series covers the index's dates. PURE.
+
+    `quotes`: the dates the series has a price on, sorted (its history);
+    `grid`: the index's dates in the window, sorted, not empty.
+
+    quotes   the series' own quotes inside the window
+    dates    the index's dates in the window
+    carried  index dates the series did not quote on: the index priced it
+             there with an earlier quote
+    last     its last quote at or before the window's end
+    behind_days  calendar days from that quote to the window's end
+    longest  the longest stretch between two consecutive quotes that
+             touches the window, {from, to, days, open}; `open` is the
+             stretch from the last quote to the window's end, still running
+    long_gaps    every such stretch of more than `long_days` days
+    """
+    start, end = grid[0], grid[-1]
+    inside = [d for d in quotes if start <= d <= end]
+    own = set(inside)
+    before = [d for d in quotes if d < start]
+    # A stretch that began before the window reaches into it unless the
+    # series quotes on the window's first date.
+    walk = ([before[-1]] if before and start not in own else []) + inside
+    gaps = [{"from": a, "to": b, "days": (b - a).days, "open": False}
+            for a, b in zip(walk, walk[1:])]
+    last = walk[-1] if walk else None
+    behind = (end - last).days if last is not None else None
+    if behind:
+        gaps.append({"from": last, "to": end, "days": behind, "open": True})
+    longest = max(gaps, key=lambda g: g["days"]) if gaps else None
+    return {"quotes": len(inside), "dates": len(grid),
+            "carried": sum(1 for d in grid if d not in own),
+            "last": last, "behind_days": behind, "longest": longest,
+            "long_gaps": [g for g in gaps if g["days"] > long_days]}
+
+
+def _gaps_json(g: dict) -> dict:
+    def stretch(s):
+        return None if s is None else {**s, "from": str(s["from"]), "to": str(s["to"])}
+    return {**g, "last": str(g["last"]) if g["last"] else None,
+            "longest": stretch(g["longest"]),
+            "long_gaps": [stretch(s) for s in g["long_gaps"]]}
+
+
+def rebased_line(prices: dict, factors: dict, grid: list, index: dict) -> list:
+    """
+    One constituent's total-return line over the index's window, on the
+    index's scale. PURE.
+
+    `prices`: {date: converted price}, `factors`: {ex_date: factor} (may
+    be empty), `grid`: the index's dates in the window, `index`: {date:
+    index value} on those dates. The line starts at the index's own value:
+    on the window's first date, from the quote the index used there, or -
+    for a series born inside the window - on its first quote, at the value
+    the index had by then. Only the series' own quotes are points: a date
+    it did not quote on is not drawn as if it had.
+    """
+    dates = sorted(prices)
+    if not dates or not grid:
+        return []
+    start, end = grid[0], grid[-1]
+    q0, p0 = materialize_module._quote_at(prices, dates, start)
+    base = index[start]
+    if p0 is None:
+        inside = [d for d in dates if start <= d <= end]
+        if not inside:
+            return []
+        q0, p0 = inside[0], prices[inside[0]]
+        # The index value at or before that quote.
+        at = [d for d in grid if d <= q0]
+        base = index[at[-1]]
+    if not p0:
+        return []
+    cum = materialize_module._cum_factors(factors) if factors else None
+    out = []
+    for d in dates:
+        if d < start or d > end or d < q0:
+            continue
+        held = 1.0 / materialize_module._factor_between(cum, q0, d) if cum else 1.0
+        out.append((d, prices[d] * held / p0 * base))
+    return out
+
+
+def constituents_panel(procode: str, date_from=None, date_to=None) -> dict | None:
+    """
+    The constituents of one benchmark over a window: the index rebased to
+    100 on the window's first date, each constituent's line on that scale,
+    and how each series - the constituents and the conversion legs - covers
+    the index's dates. The baskets are those of the versions that govern
+    some date of the window; `current` marks the basket in force at its
+    end. None when the benchmark does not exist.
+    """
+    with get_connection() as conn:
+        bench = definitions.benchmark_by_procode(conn, procode)
+        if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:
+            return None
+        out = {"procode": procode, "display_name": bench["display_name"] or procode,
+               "from": None, "to": None, "long_gap_days": LONG_GAP_DAYS,
+               "index": [], "constituents": [], "conversions": []}
+        if bench["series_id"] is None:
+            return out
+        cur = conn.cursor()
+        sql = "SELECT date, price FROM fact_prices WHERE series_id = %s"
+        params: list = [bench["series_id"]]
+        if date_from:
+            sql += " AND date >= %s::date"
+            params.append(str(date_from))
+        if date_to:
+            sql += " AND date <= %s::date"
+            params.append(str(date_to))
+        cur.execute(sql + " ORDER BY date", params)
+        stored = [(r["date"], float(r["price"])) for r in cur.fetchall()]
+        if not stored or not stored[0][1]:
+            return out
+        grid = [d for d, _ in stored]
+        start, end = grid[0], grid[-1]
+        index = {d: v / stored[0][1] * 100.0 for d, v in stored}
+        out.update({"from": str(start), "to": str(end),
+                    "index": [[str(d), index[d]] for d in grid]})
+
+        governing = definitions.governing_versions(conn, bench["portfolio_id"])
+        in_force = [v for v in governing if v["effective_from"] <= start]
+        touching = (in_force[-1:] or governing[:1]) + [
+            v for v in governing if start < v["effective_from"] <= end]
+        if not touching:
+            return out
+        current_id = touching[-1]["version_id"]
+
+        baskets: dict[tuple, dict] = {}
+        for v in touching:
+            for c in definitions.constituents(conn, v["version_id"]):
+                key = (c["series_id"], c["fx_series_id"], c["fx_divisor_series_id"])
+                is_current = v["version_id"] == current_id
+                entry = baskets.setdefault(key, {"versions": []})
+                # The latest version that holds it names it.
+                entry.update({"c": c, "current": is_current,
+                              "weight": float(c["weight"]) if is_current else None})
+                entry["versions"].append(v["version_id"])
+
+        price_cache: dict[int, dict] = {}
+
+        def prices_of(series_id):
+            if series_id not in price_cache:
+                price_cache[series_id] = materialize_module._prices(conn, series_id)
+            return price_cache[series_id]
+
+        # The weights the basket has drifted to by the window's end: the
+        # holdings of the last date, of the version that governs it.
+        cur.execute(
+            """
+            SELECT entity_id, weight FROM fact_positions_model
+            WHERE portfolio_id = %(pid)s
+              AND date = (SELECT MAX(date) FROM fact_positions_model
+                          WHERE portfolio_id = %(pid)s AND date <= %(end)s)
+              AND version_id = %(version)s
+            """, {"pid": bench["portfolio_id"], "end": end, "version": current_id})
+        drifted = {r["entity_id"]: float(r["weight"]) for r in cur.fetchall()}
+
+        legs: dict[tuple, dict] = {}
+        for key, entry in baskets.items():
+            c = entry["c"]
+            raw = prices_of(c["series_id"])
+            px = raw
+            if c["fx_series_id"] is not None:
+                px = materialize_module._convert(px, prices_of(c["fx_series_id"]))
+                legs.setdefault((c["fx_series_id"], "multiplier"),
+                                {"procode": c["fx_procode"], "used_by": []})["used_by"].append(c["label"])
+            if c["fx_divisor_series_id"] is not None:
+                px = materialize_module._convert(px, prices_of(c["fx_divisor_series_id"]), divide=True)
+                legs.setdefault((c["fx_divisor_series_id"], "divisor"),
+                                {"procode": c["fx_divisor_procode"], "used_by": []})["used_by"].append(c["label"])
+            line = rebased_line(px, materialize_module._factors(conn, c["entity_id"]), grid, index)
+            out["constituents"].append({
+                "key": "-".join(str(k or 0) for k in key),
+                "label": c["label"], "series_id": c["series_id"], "procode": c["procode"],
+                "field": c["field"], "source": c["source"],
+                "fx_procode": c["fx_procode"], "fx_divisor_procode": c["fx_divisor_procode"],
+                "current": entry["current"], "weight": entry["weight"],
+                "weight_now": drifted.get(c["entity_id"]) if entry["current"] else None,
+                "versions": entry["versions"],
+                "points": [[str(d), v] for d, v in line],
+                "gaps": _gaps_json(quote_gaps(sorted(raw), grid)),
+            })
+        info = _series_labels(conn, sorted({sid for sid, _ in legs}))
+        for (sid, role), leg in sorted(legs.items(), key=lambda kv: (kv[1]["procode"] or "", kv[0][1])):
+            meta = info.get(sid, {})
+            out["conversions"].append({
+                "series_id": sid, "role": role, "procode": leg["procode"],
+                "field": meta.get("field"), "source": meta.get("source"),
+                "used_by": sorted(set(leg["used_by"])),
+                "gaps": _gaps_json(quote_gaps(sorted(prices_of(sid)), grid)),
+            })
+    # The basket in force first, heaviest first; then what earlier versions held.
+    out["constituents"].sort(key=lambda c: (not c["current"], -(c["weight"] or 0.0), c["label"]))
+    return out
+
+
 # ---- The Registry: preview of a basket not saved yet -------------------------
 # What the operator is building, before it becomes a version: each series
 # with the conversion applied to it, and the index those converted prices

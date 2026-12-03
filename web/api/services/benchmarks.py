@@ -112,6 +112,29 @@ def delete(procode: str) -> dict:
     return result
 
 
+def check_version_removal(procode: str, version_id: int) -> dict:
+    """The version, when it can be removed (reads only). LookupError for an
+    unknown benchmark or version, ValueError when it is the only one."""
+    with get_connection() as conn:
+        return removal.removable_version(conn, _portfolio_id(conn, procode), version_id)
+
+
+def remove_version(procode: str, version_id: int) -> dict:
+    """
+    Removes one version and rebuilds the benchmark from the ones that
+    remain, in ONE transaction (runs in the task): if the rebuild fails,
+    the version and the stored series are back as they were.
+    """
+    with get_connection() as conn:
+        pid = _portfolio_id(conn, procode)
+        removal.delete_version(conn, pid, version_id)
+        summary = materialize(conn, pid)
+    summary["from"] = str(summary["from"])
+    summary["to"] = str(summary["to"])
+    summary["removed_version_id"] = version_id
+    return summary
+
+
 def _portfolio_id(conn, procode: str) -> int:
     bench = definitions.benchmark_by_procode(conn, procode)
     if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:

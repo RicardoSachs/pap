@@ -28,10 +28,15 @@ import { downloadCsv } from '../../lib/csv';
 import { useDashboard } from '../../components/DashboardProvider';
 import KpiBar from '../../components/KpiBar';
 import SecuritySearch from '../../components/SecuritySearch';
+import SppSeg from '../../components/SppSeg';
 import { fmtDisplay } from '../../lib/period';
 import { useThemeVersion } from '../../lib/theme';
+import '../styles/widgets.css';
 
 const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
+
+// Raw = prices as stored; Adjusted = vw_prices_adjusted (back-adjusted, total returns).
+const PRICE_MODES = [['Raw', false], ['Adjusted', true]];
 
 const SOURCE_COLOR = { bloomberg: '#5B8CFF', sbs: '#2DD4A0', scraper: '#F5A623', fms: '#A78BFA', benchmark: '#A78BFA' };
 const SOURCE_LABEL = { bloomberg: 'Bloomberg', sbs: 'SBS', scraper: 'Scraper', fms: 'FMS' };
@@ -119,6 +124,7 @@ export default function PricesPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [adjusted, setAdjusted] = useState(false); // dividend/split-adjusted prices (vw_prices_adjusted) -> total returns
   const [hover, setHover] = useState(null); // floating data card + ribbon + axis bubbles snapshot
   const [hidden, setHidden] = useState(() => new Set()); // sources toggled off via the legend
   const [xRange, setXRange] = useState(null); // controlled x-axis range for the zoom buttons (null = autorange)
@@ -145,9 +151,9 @@ export default function PricesPage() {
   useEffect(() => {
     if (!entityId) return;
     setLoading(true); setError(null);
-    apiGet(`/api/prices?entity_id=${entityId}&from=${range.from}&to=${range.to}`)
+    apiGet(`/api/prices?entity_id=${entityId}&from=${range.from}&to=${range.to}&adjusted=${adjusted}`)
       .then(setData).catch((e) => setError(e.message)).finally(() => setLoading(false));
-  }, [entityId, range.from, range.to]);
+  }, [entityId, range.from, range.to, adjusted]);
 
   // reset legend hide-state when the security changes
   useEffect(() => { setHidden(new Set()); }, [entityId]);
@@ -160,7 +166,7 @@ export default function PricesPage() {
     setHover(null);
     setAnalysing(false); setPointA(null); setPointB(null); setAnalysis(null);
     setPopover(null); setPopoverText(''); // close any open note popover (notes themselves persist)
-  }, [entityId, range.from, range.to]);
+  }, [entityId, range.from, range.to, adjusted]);
 
   // restore persisted notes on mount (into both the ref and state -> the controlled chart)
   useEffect(() => {
@@ -232,7 +238,7 @@ export default function PricesPage() {
   const kpis = [
     { label: 'Security', value: entity?.ticker || entity?.display_name || '—', meta: entity?.display_name || '' },
     { label: 'Latest Price', value: lastPt ? num(lastPt.price, 4) : '—', meta: lastPt ? `${primary.source} · ${lastPt.date}` : '', accent: true, spark: priceSpark },
-    { label: 'Period Return', value: periodRet != null ? pct(periodRet) : '—', tone: periodRet >= 0 ? 'pos' : 'neg', meta: 'window', spark: retSpark },
+    { label: 'Period Return', value: periodRet != null ? pct(periodRet) : '—', tone: periodRet >= 0 ? 'pos' : 'neg', meta: adjusted ? 'total return · window' : 'price return · window', spark: retSpark },
     { label: 'Sources', value: series.length <= 1 ? 'Single' : (spread > 0.0025 ? 'Diverge' : 'Agree'), meta: `${series.length} src · ${(spread * 100).toFixed(2)}% spread` },
   ];
 
@@ -720,6 +726,9 @@ export default function PricesPage() {
             value={selected}
             onSelect={(s) => { setSelected(s); setEntityId(s ? String(s.entity_id) : ''); }}
           />
+          <div style={{ marginLeft: 'auto' }} title="Adjusted: back-adjusted for dividends and splits, as of today. Returns become total returns; the level is not a market price.">
+            <SppSeg items={PRICE_MODES} value={adjusted} onChange={setAdjusted} />
+          </div>
         </div>
       </div>
 
@@ -750,7 +759,7 @@ export default function PricesPage() {
                   shapes,
                   showlegend: false,
                   xaxis: { title: '', hoverformat: '%Y-%m-%d', ...X_SPIKE, ...(xRange ? { range: xRange, autorange: false } : { autorange: true }) },
-                  yaxis: { title: entity?.base_currency || 'Price', zeroline: false, ...Y_SPIKE },
+                  yaxis: { title: `${entity?.base_currency || 'Price'}${adjusted ? ' (adjusted)' : ''}`, zeroline: false, ...Y_SPIKE },
                 }}
               />
 

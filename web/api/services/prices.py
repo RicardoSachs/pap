@@ -5,6 +5,12 @@
 # schema prices live in fact_prices keyed by series_id; series_registry resolves
 # (entity_id, field, source). The price-viewer compares the PX_LAST series across
 # sources for one entity.
+#
+# adjusted=True reads price_adjusted from vw_prices_adjusted (schema 49):
+# back-adjusted for dividends and capital changes, AS OF TODAY, so its ratios
+# are total returns and its level is not a market price. The series ids are
+# resolved first because series_id is the only filter that is pushed into the
+# view; a join on entity_id would compute it over every series.
 # ---------------------------------------------------------------------------
 from __future__ import annotations
 
@@ -27,6 +33,7 @@ def get_price_series(
     date_from: str | None = None,
     date_to: str | None = None,
     sources: list[str] | None = None,
+    adjusted: bool = False,
 ) -> dict:
     """Return {entity, series:[{source, points:[{date, price}]}]} for one security."""
     with get_connection() as conn:
@@ -54,33 +61,38 @@ def get_price_series(
         entity = dict(entity_row)
 
         sql = """
-            SELECT sr.source, fp.date, fp.price
-            FROM series_registry sr
-            JOIN fact_prices fp ON fp.series_id = sr.series_id
-            WHERE sr.entity_id = %s AND sr.domain = 'prices' AND sr.field = 'PX_LAST'
+            SELECT series_id, source FROM series_registry
+            WHERE entity_id = %s AND domain = 'prices' AND field = 'PX_LAST'
         """
         params: list = [entity_id]
-        if date_from:
-            sql += " AND fp.date >= %s::date"
-            params.append(date_from)
-        if date_to:
-            sql += " AND fp.date <= %s::date"
-            params.append(date_to)
         if sources:
             placeholders = ",".join("%s" for _ in sources)
-            sql += f" AND sr.source IN ({placeholders})"
+            sql += f" AND source IN ({placeholders})"
             params += sources
-        sql += " ORDER BY sr.source, fp.date"
+        cur.execute(sql, params)
+        source_of = {r["series_id"]: r["source"] for r in cur.fetchall()}
+
+        table, column = (("vw_prices_adjusted", "price_adjusted") if adjusted
+                         else ("fact_prices", "price"))
+        sql = f"SELECT series_id, date, {column} AS price FROM {table} WHERE series_id = ANY(%s)"
+        params = [list(source_of)]
+        if date_from:
+            sql += " AND date >= %s::date"
+            params.append(date_from)
+        if date_to:
+            sql += " AND date <= %s::date"
+            params.append(date_to)
+        sql += " ORDER BY date"
 
         cur.execute(sql, params)
         series: dict[str, list[dict]] = {}
         for row in cur.fetchall():
-            series.setdefault(row["source"], []).append(
+            series.setdefault(source_of[row["series_id"]], []).append(
                 {"date": row["date"].isoformat(), "price": row["price"]}
             )
 
     return {
         "entity": entity,
-        "series": [{"source": src, "points": pts} for src, pts in series.items()],
+        "series": [{"source": src, "points": series[src]} for src in sorted(series)],
     }
 

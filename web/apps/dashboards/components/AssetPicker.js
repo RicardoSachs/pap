@@ -6,7 +6,7 @@
 //   1. the lines the fund holds (`held`, filtered in the browser, shown with
 //      their weight, largest first)
 //   2. every other security, from /api/securities?search= (debounced), so a
-//      name the fund does not hold can be traded too
+//      name the fund does not hold can be traded too. Shown only when typed.
 //
 // Props:
 //   held      [{ key, name, procode, w_port, group?, pinned? }] lines of the

@@ -108,8 +108,10 @@ export default function SppPanelPage() {
     // even when the operator switched it off in "AFPs on screen".
     const afps = (scale === 'alpha' && house && !selectedAfps.includes(house))
       ? [house, ...selectedAfps] : selectedAfps;
+    // benchmarks=1: this chart is the one reader that draws the fund's
+    // benchmarks; without it the API answers the AFPs only.
     const q = new URLSearchParams({
-      fund: String(fund), afps: afps.join(','), metric, from, to,
+      fund: String(fund), afps: afps.join(','), metric, from, to, benchmarks: '1',
     });
     apiGet(`/api/spp/series?${q}`).then(setSeriesData).catch((e) => setError(e.message));
     // eslint-disable-next-line react-hooks/exhaustive-deps

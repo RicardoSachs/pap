@@ -23,7 +23,7 @@ sys.path.insert(0,
 
 from src.shared.logging import setup_logging
 from src.scrapers.sbs import (
-    acquire_day, all_files_present, SBS_FILES_LEGACY, VP_SBS_DIR_LEGACY
+    acquire_day, all_files_present, optional_file_types, SBS_FILES_LEGACY, VP_SBS_DIR_LEGACY
 )
 from src.configs.machine_config import assert_scraper
 
@@ -83,7 +83,8 @@ def main() -> None:
     raw_dir = VP_SBS_DIR_LEGACY if args.legacy else None
     sbs_files = SBS_FILES_LEGACY if args.legacy else None
 
-    if not args.force and all_files_present(run_date, args.file_types, raw_dir, sbs_files):
+    if not args.force and all_files_present(run_date, args.file_types, raw_dir, sbs_files,
+                                            include_optional=True):
         logger.info(f'All files present. Use --force to re-download')
         sys.exit(0)
 
@@ -96,12 +97,20 @@ def main() -> None:
         force=args.force
     )
 
+    # A file nothing ingests (optional) that did not come down is a
+    # warning: it neither counts as a failure nor changes the exit code.
+    optional = optional_file_types(sbs_files)
+    missed = [name for name, ok in results.items() if not ok and name in optional]
+    results = {name: ok for name, ok in results.items() if name not in missed}
+
     success_count = sum(1 for ok in results.values() if ok)
     total = len(results)
     
     logger.info(f'Acquisition complete: {success_count}/{total} files downloaded.')
     for name, ok in results.items():
         logger.info(f'{name}: {"OK" if ok else "FAILED"}')
+    for name in missed:
+        logger.warning(f'{name}: not downloaded (optional, nothing ingests it).')
 
     if success_count < total:
         logger.error('Some files failed. Resolve before running ingestion.')

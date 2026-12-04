@@ -77,7 +77,7 @@ def main() -> None:
 
     all_present = True
     for file_name, file_cfg in files_to_check.items():
-        path = find_latest_file(file_cfg['folder'], run_date)
+        path = find_latest_file(file_cfg['folder'], run_date, ext=file_cfg.get('ext', '.xls'))
 
         if path is None or path.stem[:8] != date_prefix:
             logger.warning(

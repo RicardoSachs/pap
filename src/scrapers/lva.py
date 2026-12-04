@@ -262,15 +262,26 @@ def download_day(
 def download_range(
         start_date:date,
         end_date:date,
-        timeout_seconds: int = 10
+        timeout_seconds: int = 10,
+        pause_seconds: float = 0.0,
+        days: list | None = None
     ) -> dict:
-    
+    """
+    Downloads the days of a range that are not on disk yet. By default the
+    days are every weekday from start_date to end_date; `days` gives the
+    list itself (a backfill's plan, which leaves out the days it knows the
+    portal has no table for), still bounded by the two dates.
+    """
+
     # Date range
     if start_date < date(2007,8,1):
         logger.warning('No data prior 2007-08-01, setting it as start date')
         start_date = date(2007,8,1)
 
-    eligible_dates = pd.bdate_range(start_date, end_date).date
+    if days is None:
+        eligible_dates = list(pd.bdate_range(start_date, end_date).date)
+    else:
+        eligible_dates = sorted(d for d in set(days) if start_date <= d <= end_date)
     
     logger.info(f'Downloading LVA Indices from {start_date} to {end_date}')
 
@@ -307,17 +318,30 @@ def download_range(
             date_item = WebDriverWait(driver, timeout_seconds).until(EC.element_to_be_clickable((By.ID, 'fecha')))
             date_reached = select_date(driver, date_item=date_item, run_date=run_date)
             
-            if not date_reached:
+            if date_reached is False:
+                # The calendar has the day greyed out: no table that day. Not a
+                # failure - asking again will not bring a table.
                 logger.warning(f'No data for {run_date}')
+                day_results[run_date] = 'no_data'
+                continue
+            if not date_reached:
+                # Neither greyed out nor a plain day: the calendar did not
+                # say, so the day is asked for again rather than written
+                # off as a day without a table.
+                logger.warning(f'Could not tell whether {run_date} has data')
                 day_results[run_date] = 'failed'
                 continue
-            
+
             wait_loading(driver)
             wait_rows(driver)
-            
+
             df = get_indices_df(driver, run_date)
             if df.empty:
+                # Not saved, as in download_day: an empty file would read
+                # as "downloaded" forever and the day would never be retried.
                 logger.warning('HTML parsing returned no rows')
+                day_results[run_date] = 'failed'
+                continue
             save_df(df, run_date)
             day_results[run_date] = 'ok'
 
@@ -325,20 +349,28 @@ def download_range(
         except Exception as e:
             logger.error(f'Error downloading {run_date}: {e}')
             day_results[run_date] = 'failed'
+        finally:
+            # A long range is thousands of queries to the portal: a breath
+            # between days when the caller asks for one.
+            if pause_seconds:
+                time.sleep(pause_seconds)
     
     driver.close()
 
+    no_data = []
     for run_date, status in day_results.items():
         if status == 'ok':
             succeeded.append(run_date)
         elif status == 'skipped':
             skipped.append(run_date)
+        elif status == 'no_data':
+            no_data.append(run_date)
         else:
             failed.append(run_date)
 
     logger.info(
         f'Range complete: {len(succeeded)} succeeded, '
-        f'{len(failed)} failed, {len(skipped)} skipped.'
+        f'{len(failed)} failed, {len(no_data)} without data, {len(skipped)} skipped.'
     )
 
     if failed:
@@ -347,7 +379,7 @@ def download_range(
             f'Re-run scoped to these dates to retry.'
         )
 
-    return {'succeeded': succeeded, 'failed': failed, 'skipped': skipped}
+    return {'succeeded': succeeded, 'failed': failed, 'skipped': skipped, 'no_data': no_data}
 
 def _diff_against_raw(
     eligible_dates: list[date]

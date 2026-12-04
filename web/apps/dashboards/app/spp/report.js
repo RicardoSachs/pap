@@ -33,9 +33,7 @@ const HEIGHT_PX = 900;
 
 // Tones for paper: distinct from each other and legible on white.
 const TONES = ['#1f2933', '#6b7c93', '#a7b1bd', '#cfd5db'];
-const HOUSE_RED = [208, 43, 31];
 const HOUSE_SHADE = [253, 234, 232];
-const GREEN = [22, 140, 90];
 const RED = [190, 40, 40];
 const GRAY = [90, 90, 90];
 
@@ -179,13 +177,13 @@ export async function generateReport({ cfg, windows }) {
       if (m.isHouse) {
         d.cell.styles.fontStyle = 'bold';
         d.cell.styles.fillColor = HOUSE_SHADE;
-        if (col === 1) d.cell.styles.textColor = HOUSE_RED;
       }
+      // As on screen: the house's name and every figure above zero in the
+      // text's ink; red alone marks a figure below.
       if (col >= 2) {
         const c = cols[col - 2];
         const n = Number(shownValue(m.r.values[c[0]], c[2]));
-        if (Number.isFinite(n) && n > 0) d.cell.styles.textColor = GREEN;
-        else if (Number.isFinite(n) && n < 0) d.cell.styles.textColor = RED;
+        if (Number.isFinite(n) && n < 0) d.cell.styles.textColor = RED;
       }
     },
   });

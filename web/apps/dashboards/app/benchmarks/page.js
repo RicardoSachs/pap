@@ -657,9 +657,7 @@ export default function BenchmarksPanelPage() {
                     const risky = r.kind === 'te' || r.kind === 'ir';
                     return (
                       <tr key={r.kind} className={`bm-row-${r.kind}`}>
-                        <td className="bm-name"
-                          style={r.kind === 'fund' ? { color: colorOf(cfg, houseName, true) } : undefined}>
-                          {r.label}</td>
+                        <td className="bm-name">{r.label}</td>
                         {winCols.map((c) => {
                           const v = r.values[c[0]];
                           const tone = r.kind === 'te' ? '' : sign(risky ? +v?.toFixed(2) : shownValue(v, c[2], digits));

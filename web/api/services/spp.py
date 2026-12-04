@@ -464,8 +464,15 @@ def last_scheduled_run() -> dict | None:
 # ---- Series (chart) -------------------------------------------------------
 
 def series(fund: int, requested_afps: list[str] | None, metric: str,
-           date_from=None, date_to=None) -> dict:
-    """The lines of one fund: only the requested AFPs' series are read."""
+           date_from=None, date_to=None, benchmarks: bool = False) -> dict:
+    """
+    The lines of one fund: only the requested AFPs' series are read.
+
+    `benchmarks` adds the fund's assigned benchmarks as lines of their own,
+    flagged. It is off by default: a reader that does not ask gets the
+    AFPs and nothing else, as before - the PDF report and any consumer
+    outside the dashboard treat every line as a competitor.
+    """
     metric = _valid_metric(metric)
     fund = int(fund) if int(fund) in afps.funds() else afps.funds()[0]
     names = afps.names()
@@ -483,19 +490,20 @@ def series(fund: int, requested_afps: list[str] | None, metric: str,
     out = [{"afp": afp, "points": points.get(by_afp.get(afp), [])} for afp in requested]
 
     # The benchmarks assigned to the fund travel as lines of their own
-    # (flagged), only for the unit value: an index has no fund size.
-    if metric == "valor_cuota":
+    # (flagged) when asked for, and only for the unit value: an index has
+    # no fund size.
+    if benchmarks and metric == "valor_cuota":
         with get_connection() as conn:
-            benchmarks = _assigned_benchmarks(conn).get(fund, [])
-        if benchmarks:
-            bench_series = [{"series_id": b["series_id"], "col": b["procode"]} for b in benchmarks]
+            assigned = _assigned_benchmarks(conn).get(fund, [])
+        if assigned:
+            bench_series = [{"series_id": b["series_id"], "col": b["procode"]} for b in assigned]
             long_b = _prices(bench_series, date_from, date_to)
             bench_points: dict[int, list] = {}
             if not long_b.empty:
                 long_b = long_b.sort_values("date")
                 for sid, g in long_b.groupby("series_id", sort=False):
                     bench_points[sid] = [[str(d), float(v)] for d, v in zip(g["date"], g["price"])]
-            for b in benchmarks:
+            for b in assigned:
                 out.append({"afp": b["display_name"] or b["procode"], "benchmark": True,
                             "procode": b["procode"], "points": bench_points.get(b["series_id"], [])})
     return {"fund": fund, "metric": metric, "series": out}

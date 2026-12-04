@@ -281,6 +281,11 @@ def delete_benchmark(procode: str) -> dict:
     dashboard asks the operator to confirm before calling this; the API
     itself has no undo. Refused while the background task is busy, so a
     rebuild never writes levels of an index that is being removed."""
+    # Check, then delete: the two are not one step, so a rebuild started
+    # between them can still write levels for a series that is going. The
+    # window is a few milliseconds and the operator would have to start
+    # the rebuild from another tab; accepted for now rather than holding
+    # the task slot for the delete.
     if task.status().get("active"):
         raise HTTPException(
             status_code=409,

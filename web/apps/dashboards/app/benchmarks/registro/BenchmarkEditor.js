@@ -251,7 +251,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     if (!r.ok) { setCreateEcho({ ok: false, text: r.data.detail }); return; }
     const n = r.data.removed || {};
     setCreateEcho({ ok: true, text: `${b.display_name} removed: ${nInt(n.dim_benchmark_version)} version(s), `
-      + `${nInt(n.fact_prices)} computed day(s) and its fund link.` });
+      + `${nInt(n.fact_prices)} computed day(s), ${nInt(n.fact_tracking_error)} tracking error row(s) `
+      + 'measured against it and its fund link.' });
     loadList();
   };
 
@@ -523,7 +524,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
                     {deleting === b.procode ? (
                       <span className="bm-confirm">
                         Remove {b.display_name}, its {nInt(b.versions)} version{b.versions === 1 ? '' : 's'}
-                        {b.points ? ` and ${nInt(b.points)} computed days` : ''}? There is no undo.
+                        {b.points ? `, ${nInt(b.points)} computed days` : ''} and the tracking error
+                        history measured against it? There is no undo.
                         <button type="button" className="btn active" disabled={busy}
                           onClick={() => removeBenchmark(b)}>Yes, remove</button>
                         <button type="button" className="btn" onClick={() => setDeleting('')}>Cancel</button>

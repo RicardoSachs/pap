@@ -197,6 +197,52 @@ def test_delete_takes_the_tracking_error_measured_against_it(conn):
                   fund_portfolio) == 1
 
 
+def test_a_benchmark_never_measured_reports_zero_tracking_error_rows(conn):
+    bench = definitions.ensure_benchmark(conn, "TEST_NO_TE", "Never measured")
+    result = removal.delete_benchmark(conn, bench["portfolio_id"])
+    assert result["removed"]["fact_tracking_error"] == 0
+
+
+# ---- The refusal, and the entity that is not the benchmark's own ---------------
+
+def test_the_refusal_says_to_remove_the_holder_even_after_a_newer_version(conn):
+    held = definitions.ensure_benchmark(conn, "TEST_HELD2", "Held")
+    holder = definitions.ensure_benchmark(conn, "TEST_HOLDER2", "Holder")
+    other = definitions.ensure_benchmark(conn, "TEST_OTHER2", "Other")
+    definitions.add_version(
+        conn, holder["portfolio_id"], effective_from=dt.date(2026, 1, 2),
+        method="buy_and_hold", change_type="initial", reason="test",
+        constituents=[{"label": "x", "series_id": held["series_id"], "weight": 100}])
+    # A newer version without it does not release it: the first one stays.
+    definitions.add_version(
+        conn, holder["portfolio_id"], effective_from=dt.date(2026, 2, 2),
+        method="buy_and_hold", change_type="rebalance", reason="test",
+        constituents=[{"label": "y", "series_id": other["series_id"], "weight": 100}])
+
+    with pytest.raises(removal.BenchmarkInUse, match="Remove that benchmark first"):
+        removal.delete_benchmark(conn, held["portfolio_id"])
+    assert definitions.benchmark_by_procode(conn, "TEST_HELD2") is not None
+
+
+def test_an_adopted_entity_with_other_series_stays_whole(conn):
+    entity = get_or_create_entity_id(conn, "TEST_ADOPTED", "index", name="A real index")
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO series_registry (entity_id, field, domain, source, frequency) "
+        "VALUES (%s, 'PX_LAST', 'prices', 'bloomberg', 'daily')", (entity,))
+    identifiers = _count(conn, "SELECT COUNT(*) AS n FROM dim_entity_identifiers WHERE entity_id = %s", entity)
+    bench = definitions.ensure_benchmark(conn, "TEST_ADOPTED", "Adopts it")
+    assert bench["entity_id"] == entity
+
+    result = removal.delete_benchmark(conn, bench["portfolio_id"])
+
+    assert result["removed"]["dim_entity"] == 0 and result["removed"]["series_registry"] == 1
+    assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity WHERE entity_id = %s", entity) == 1
+    assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity_identifiers WHERE entity_id = %s",
+                  entity) == identifiers
+    assert _count(conn, "SELECT COUNT(*) AS n FROM series_registry WHERE entity_id = %s", entity) == 1
+
+
 # ---- A benchmark the contribution run has passed over ----------------------------
 
 def _run_contribution(conn):

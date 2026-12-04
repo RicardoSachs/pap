@@ -107,8 +107,9 @@ def delete(procode: str) -> dict:
     """
     with get_connection() as conn:
         result = removal.delete_benchmark(conn, _portfolio_id(conn, procode))
-        conn.commit()
-        return result
+    logger.info(f"benchmark {result['procode']} (portfolio_id={result['portfolio_id']}) "
+                f"removed: {result['removed']}")
+    return result
 
 
 def check_version_removal(procode: str, version_id: int) -> dict:

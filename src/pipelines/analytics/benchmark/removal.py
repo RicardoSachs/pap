@@ -5,11 +5,12 @@
 # test_definitions guards it), so the operations that do delete live here,
 # apart, and are asked for by name.
 #
-# delete_benchmark: same rules as the maintenance script
-# scripts/delete_benchmark.py, which does this from the command line: a
-# benchmark that another one holds as a constituent is refused, and an
-# index entity that carries other series (ensure_benchmark adopts an
-# existing one with the same procode) stays. The rows other pipelines
+# delete_benchmark is the ONE implementation: the API
+# (web/api/services/benchmarks.py) and the maintenance script
+# scripts/delete_benchmark.py both call it. Its rules: a benchmark that
+# another one holds as a constituent is refused, and an index entity that
+# carries other series (ensure_benchmark adopts an existing one with the
+# same procode) stays. The rows other pipelines
 # hang on the benchmark's portfolio (the fund link, the tracking error
 # measured against it, the contribution run's daily row...) are not named
 # one by one: referencing_portfolio() asks the catalog which tables point
@@ -84,10 +85,13 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
     valuation, the tracking error and the contribution computed from it),
     the versions with their constituents, the level series with its
     prices, the portfolio and the index entity with its identifiers. The
-    entity stays when other series hang off it. Raises LookupError for an unknown benchmark and
-    BenchmarkInUse when another benchmark holds this one's level series;
-    version that one out of it first. Returns the rows removed per table.
-    The caller commits.
+    entity stays when other series hang off it.
+
+    Raises LookupError for an unknown benchmark and BenchmarkInUse when
+    another benchmark holds this one's level series: that one has to be
+    removed first. Returns the rows removed per table. The caller owns the
+    transaction: nothing is committed here, and rolling back undoes it all
+    (which is how the script's --dry-run counts without deleting).
     """
     bench = benchmark(conn, portfolio_id)
     if bench is None or bench["portfolio_type"] != PORTFOLIO_TYPE:
@@ -96,6 +100,9 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
     cur = conn.cursor()
 
     if sid is not None:
+        # Every version of the holder counts, not only the governing one:
+        # versions are append-only, so a basket that held this series still
+        # references it after a newer version dropped it.
         cur.execute(
             """
             SELECT DISTINCT p.display_name, p.procode
@@ -113,7 +120,9 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
             names = ", ".join(h["display_name"] or h["procode"] for h in holders)
             raise BenchmarkInUse(
                 f"{bench['display_name'] or bench['procode']} is a constituent of "
-                f"{names}. Declare a version of that benchmark without it first.")
+                f"{names}. Remove {'that benchmark' if len(holders) == 1 else 'those benchmarks'} "
+                "first: a new version of it would not release this one, because "
+                "the versions already declared stay.")
 
     removed: dict[str, int] = {}
 
@@ -143,17 +152,24 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
         removed[table] = cur.rowcount
 
     # The index entity is the benchmark's own unless ensure_benchmark
-    # adopted an existing one: with other series on it, it stays.
+    # adopted an existing one. It goes, identifiers and all, only when it
+    # is an index and no series is left on it; otherwise it stays whole.
     removed["dim_entity"] = 0
     if eid is not None:
-        cur.execute("SELECT COUNT(*) AS n FROM series_registry WHERE entity_id = %s", (eid,))
-        if cur.fetchone()["n"] == 0:
+        cur.execute(
+            """
+            SELECT e.entity_type,
+                   (SELECT COUNT(*) FROM series_registry s WHERE s.entity_id = e.entity_id) AS series
+            FROM dim_entity e WHERE e.entity_id = %s
+            """, (eid,))
+        entity = cur.fetchone()
+        if entity and entity["entity_type"] == "index" and entity["series"] == 0:
             cur.execute("DELETE FROM dim_entity_identifiers WHERE entity_id = %s", (eid,))
-            cur.execute("DELETE FROM dim_entity WHERE entity_id = %s AND entity_type = 'index'", (eid,))
+            cur.execute("DELETE FROM dim_entity WHERE entity_id = %s", (eid,))
             removed["dim_entity"] = cur.rowcount
     removed = {table: n for table, n in removed.items() if n or table in _ALWAYS_REPORTED}
-    logger.info(f"benchmark {bench['procode']} (portfolio_id={pid}) removed: {removed}")
-    return {"procode": bench["procode"], "display_name": bench["display_name"], "removed": removed}
+    return {"procode": bench["procode"], "display_name": bench["display_name"],
+            "portfolio_id": pid, "removed": removed}
 
 
 def removable_version(conn, portfolio_id: int, version_id: int) -> dict:

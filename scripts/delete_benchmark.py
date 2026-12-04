@@ -4,14 +4,16 @@
 # (composite indices, dim_portfolio source 'model' / portfolio_type
 # 'benchmark') - definition, materialized facts and level series.
 #
-# Deletes in FK dependency order, one transaction per procode:
-#   1. every table that references the portfolio, as the catalog lists
-#      them (removal.referencing_portfolio): the materialized holdings
-#      and valuation, the fund link, the tracking error and contribution
-#      computed from the benchmark
+# The removal itself is removal.delete_benchmark(), the same function
+# the API calls; this file is the command line around it. One
+# transaction per procode. What goes, in FK dependency order:
+#   1. every row that references the portfolio, as the catalog lists
+#      the tables: the tracking-error history measured against it, the
+#      fund link, the materialized holdings and valuation, the
+#      contribution computed from it                    (derived)
 #   2. benchmark_constituent, dim_benchmark_version     (definition)
-#   3. dim_portfolio row
-#   4. fact_prices + series_registry of the 'model' level series
+#   3. fact_prices + series_registry of the level series
+#   4. dim_portfolio row
 #   5. dim_entity_identifiers + dim_entity (the 'index' entity), only
 #      if no other series hangs off it - ensure_benchmark() adopts an
 #      existing index entity with the same procode, and that one stays.
@@ -21,11 +23,13 @@
 # should be retired instead (dim_portfolio.status = 'inactive').
 #
 # Refused: a benchmark whose level series is a constituent (price or FX
-# leg) of another benchmark - version that one out of it first.
+# leg) of another benchmark - remove that one first.
 # The constituents' own series are NOT touched (see delete_series.py).
 #
 # USE WITH CARE - destructive and irreversible.
-# Always run --dry-run first to verify scope.
+# Always run --dry-run first to verify scope: it runs the same deletes
+# inside the transaction and rolls them back, so the counts it prints
+# are the ones the real run will produce.
 #
 # Usage:
 #   python scripts/delete_benchmark.py --procode CLOWN --dry-run
@@ -77,81 +81,26 @@ def _delete_benchmark(procode: str, dry_run: bool) -> None:
             logger.warning(f"'{procode}' is not a benchmark portfolio. Skipping.")
             return
 
-        pid, eid = bench["portfolio_id"], bench["entity_id"]
-
-        # Only the 'model' series: an adopted index entity may carry real ones.
-        series_ids = [
-            r["series_id"] for r in conn.execute(
-                "SELECT series_id FROM series_registry WHERE entity_id = %s AND source = %s",
-                (eid, definitions.SOURCE_MODEL),
-            ).fetchall()
-        ]
-
-        holders = conn.execute(
-            """
-            SELECT DISTINCT p.procode
-            FROM benchmark_constituent c
-            JOIN dim_benchmark_version v ON v.version_id = c.version_id
-            JOIN dim_portfolio p ON p.portfolio_id = v.portfolio_id
-            WHERE (c.series_id = ANY(%s) OR c.fx_series_id = ANY(%s)
-                   OR c.fx_divisor_series_id = ANY(%s))
-              AND v.portfolio_id <> %s
-            """,
-            (series_ids, series_ids, series_ids, pid),
-        ).fetchall()
-        if holders:
-            names = ", ".join(r["procode"] for r in holders)
-            logger.warning(
-                f"'{procode}' is a constituent of other benchmark(s): {names}. Skipping."
-            )
-            return
-
         logger.info(
             f"{tag}benchmark '{procode}' ({bench['display_name']}) "
-            f"portfolio_id={pid} entity_id={eid} level series={series_ids}"
+            f"portfolio_id={bench['portfolio_id']} entity_id={bench['entity_id']} "
+            f"level series={bench['series_id']}"
         )
-
-        # Whatever references the portfolio, then the definition.
-        steps = [
-            (table, f'"{column}" = %s', pid)
-            for table, column in removal.referencing_portfolio(conn)
-        ] + [
-            ("benchmark_constituent",
-             "version_id IN (SELECT version_id FROM dim_benchmark_version "
-             "WHERE portfolio_id = %s)", pid),
-            ("dim_benchmark_version", "portfolio_id = %s", pid),
-            ("dim_portfolio", "portfolio_id = %s", pid),
-            ("fact_prices", "series_id = ANY(%s)", series_ids),
-            ("series_registry", "series_id = ANY(%s)", series_ids),
-        ]
-        for table, where, param in steps:
-            if dry_run:
-                n = conn.execute(
-                    f"SELECT COUNT(*) AS n FROM {table} WHERE {where}", (param,)
-                ).fetchone()["n"]
-                logger.info(f"  {table}: {n:,} rows would be deleted")
-            else:
-                n = conn.execute(f"DELETE FROM {table} WHERE {where}", (param,)).rowcount
-                logger.info(f"  Deleted {n:,} rows from {table}.")
-
-        if eid is None:
+        try:
+            result = removal.delete_benchmark(conn, bench["portfolio_id"])
+        except removal.BenchmarkInUse as exc:
+            logger.warning(f"{exc} Skipping.")
             return
 
-        other = conn.execute(
-            "SELECT COUNT(*) AS n FROM series_registry "
-            "WHERE entity_id = %s AND series_id <> ALL(%s)",
-            (eid, series_ids),
-        ).fetchone()["n"]
-        if other:
-            logger.info(
-                f"  dim_entity {eid} kept: {other} non-model series still hang off it."
-            )
-        elif dry_run:
-            logger.info(f"  dim_entity {eid} and its identifiers would be deleted")
-        else:
-            conn.execute("DELETE FROM dim_entity_identifiers WHERE entity_id = %s", (eid,))
-            conn.execute("DELETE FROM dim_entity WHERE entity_id = %s", (eid,))
-            logger.info(f"  Deleted dim_entity row (entity_id={eid}).")
+        for table, n in result["removed"].items():
+            if dry_run:
+                logger.info(f"  {table}: {n:,} rows would be deleted")
+            else:
+                logger.info(f"  Deleted {n:,} rows from {table}.")
+        if dry_run:
+            # The deletes ran, so the counts are exact; undone here. The
+            # commit get_connection() makes on exit then has nothing in it.
+            conn.rollback()
 
 
 if __name__ == "__main__":

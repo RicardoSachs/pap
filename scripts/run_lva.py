@@ -70,7 +70,11 @@ def main() -> int:
                              "that are not on disk before loading.")
     parser.add_argument("--backfill", action="store_true",
                         help="Download and load from the day after the last date loaded\n"
-                             "(or from --start) up to --end or the previous business day.")
+                             "(or from --start) up to --end or the previous business day.\n"
+                             "The last date loaded is the latest over EVERY LVA series: if\n"
+                             "one ticker's history export reaches later than the daily\n"
+                             "files, the days before it are skipped for the others - give\n"
+                             "--start to cover them.")
     parser.add_argument("--dry-run", action="store_true",
                         help="With --backfill or --start --download: report the plan only.")
     parser.add_argument("--timeout", type=int, default=10,

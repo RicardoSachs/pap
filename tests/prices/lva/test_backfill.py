@@ -55,7 +55,7 @@ def portal(monkeypatch):
     import src.scrapers.lva as scraper
 
     state = {"disk": set(), "holidays": set(), "broken": False, "known": set(),
-             "calls": [], "loaded_through": None}
+             "calls": [], "asked": [], "loaded_through": None}
 
     class Path:
         def __init__(self, d):
@@ -64,8 +64,9 @@ def portal(monkeypatch):
         def exists(self):
             return self.d in state["disk"]
 
-    def download_range(start, end, timeout_seconds=10, pause_seconds=0.0):
-        days = [d for d in lva.plan_range(start, end, lambda d: d in state["disk"])["missing"]]
+    def download_range(start, end, timeout_seconds=10, pause_seconds=0.0, days=None):
+        days = [d for d in days if d not in state["disk"]]
+        state["asked"] += days
         state["calls"].append(("download", start, end, pause_seconds))
         if state["broken"]:
             return {"succeeded": [], "failed": days, "skipped": [], "no_data": []}
@@ -161,8 +162,38 @@ def test_holidays_do_not_stop_a_backfill_and_are_not_asked_for_again(portal):
     assert [c[0] for c in portal["calls"]] == ["load"]                    # nothing to ask the portal for
 
 
+def test_a_known_day_between_two_missing_ones_is_not_asked_for(portal):
+    portal["known"] = {dt.date(2026, 11, 4)}
+    out = lva.run_backfill(MON, dt.date(2026, 11, 6))
+    assert [c[:3] for c in portal["calls"]] == [
+        ("download", MON, dt.date(2026, 11, 6)),
+        ("load", MON, dt.date(2026, 11, 6)),
+    ]
+    # One session spanning the 2nd to the 6th, and the 4th is not in it.
+    assert portal["asked"] == [dt.date(2026, 11, d) for d in (2, 3, 5, 6)]
+    assert (out["missing"], out["known_no_table"], out["no_table"]) == (4, 1, [])
+
+
+def test_the_scraper_asks_for_the_days_it_is_given(monkeypatch):
+    import src.scrapers.lva as scraper
+
+    seen = {}
+
+    def diff(eligible_dates):
+        seen["eligible"] = list(eligible_dates)
+        return []                                    # all on disk: no browser
+
+    monkeypatch.setattr(scraper, "_diff_against_raw", diff)
+    days = [dt.date(2026, 11, d) for d in (2, 3, 5, 6)]
+    out = scraper.download_range(MON, dt.date(2026, 11, 6), days=days)
+    assert seen["eligible"] == days and out["skipped"] == days
+    # Without the list, every weekday of the span, as before.
+    scraper.download_range(MON, dt.date(2026, 11, 6))
+    assert seen["eligible"] == [dt.date(2026, 11, d) for d in (2, 3, 4, 5, 6)]
+
+
 def test_only_settled_days_are_written_down_as_without_table(tmp_path, monkeypatch):
-    monkeypatch.setattr(lva, "NO_TABLE_FILE", tmp_path / "lva" / "sin_tabla.txt")
+    monkeypatch.setattr(lva, "NO_TABLE_FILE", tmp_path / "lva" / "no_table.txt")
     today = dt.date(2026, 12, 3)
     assert lva.known_no_table() == set()
     new = lva.remember_no_table([dt.date(2026, 10, 8), dt.date(2026, 12, 1)], today)

@@ -23,7 +23,7 @@
 #                          it is down. Resumable: a day on disk is never
 #                          asked for again, and neither is a day the
 #                          calendar of the portal has greyed out, which is
-#                          written down in data/raw/lva/sin_tabla.txt.
+#                          written down in data/raw/lva/no_table.txt.
 #
 # Universe: config/pipelines.yaml -> prices.lva.tickers. It is a short
 # closed list, NOT discovered from the file (the LVA table lists every
@@ -78,7 +78,7 @@ BACKFILL_EMPTY_SESSION = 5
 # backfill does not ask for the same closed days on every run. Only days older
 # than NO_TABLE_SETTLE_DAYS are written down: a recent one may simply not be
 # published yet. Delete the file (or a line) to have them asked for again.
-NO_TABLE_FILE = RAW_DIR / "lva" / "sin_tabla.txt"
+NO_TABLE_FILE = RAW_DIR / "lva" / "no_table.txt"
 NO_TABLE_SETTLE_DAYS = 7
 
 
@@ -219,7 +219,10 @@ def run_history(path: Path | None = None) -> dict:
 
 def last_loaded_date() -> date | None:
     """The latest date fact_prices holds for an LVA series; None when the
-    feed has never been loaded."""
+    feed has never been loaded. It is the maximum over EVERY series: one
+    ticker whose history export reaches later than the daily files moves
+    it past days the others still lack, so a backfill that continues from
+    here skips them. `--start` covers that case."""
     with get_connection() as conn:
         cur = conn.cursor()
         cur.execute(
@@ -317,8 +320,11 @@ def run_backfill(start_date: date | None = None, end_date: date | None = None,
         assert_scraper()
         for i, days in enumerate(sessions, start=1):
             logger.info(f"--- session {i}/{len(sessions)}: {days[0]}..{days[-1]} ({len(days)} days) ---")
+            # The plan's own days, not the weekdays between the first and the
+            # last: a day known to have no table that falls between two
+            # missing ones is not asked for again.
             got = download_range(days[0], days[-1], timeout_seconds=timeout_seconds,
-                                 pause_seconds=pause_seconds)
+                                 pause_seconds=pause_seconds, days=days)
             result["downloaded"] += got["succeeded"]
             result["failed"] += got["failed"]
             result["no_table"] += got.get("no_data", [])

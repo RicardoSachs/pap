@@ -263,15 +263,25 @@ def download_range(
         start_date:date,
         end_date:date,
         timeout_seconds: int = 10,
-        pause_seconds: float = 0.0
+        pause_seconds: float = 0.0,
+        days: list | None = None
     ) -> dict:
-    
+    """
+    Downloads the days of a range that are not on disk yet. By default the
+    days are every weekday from start_date to end_date; `days` gives the
+    list itself (a backfill's plan, which leaves out the days it knows the
+    portal has no table for), still bounded by the two dates.
+    """
+
     # Date range
     if start_date < date(2007,8,1):
         logger.warning('No data prior 2007-08-01, setting it as start date')
         start_date = date(2007,8,1)
 
-    eligible_dates = pd.bdate_range(start_date, end_date).date
+    if days is None:
+        eligible_dates = list(pd.bdate_range(start_date, end_date).date)
+    else:
+        eligible_dates = sorted(d for d in set(days) if start_date <= d <= end_date)
     
     logger.info(f'Downloading LVA Indices from {start_date} to {end_date}')
 

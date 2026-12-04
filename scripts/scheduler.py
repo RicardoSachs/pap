@@ -322,12 +322,12 @@ def job_acquire_sbs() -> Optional[date]:
     until the operator completes the image-pad login. Files land on
     the network share for ingest_sbs."""
     from src.calendars.calendar_sbs import prev_reporting_day
-    from src.scrapers.sbs import acquire_day, all_files_present, optional_file_types
+    from src.scrapers.sbs import acquire_day, all_files_present
 
     run_date = prev_reporting_day(date.today())
     logger.info(f"--- job: acquire sbs | reporting day={run_date} ---")
 
-    if all_files_present(run_date, include_optional=True):
+    if all_files_present(run_date):
         logger.info(f"All SBS files already present for {run_date}. Skipping acquisition.")
         return run_date
 
@@ -348,13 +348,7 @@ def job_acquire_sbs() -> Optional[date]:
         beep_thread.join(timeout=1)
         logger.info("Beep stopped.")
 
-    # An optional file (derivados: stored, read by no pipeline) that did not
-    # come down is a warning, not a failed day.
-    optional = optional_file_types()
-    missed = [name for name, ok in results.items() if not ok and name in optional]
-    if missed:
-        logger.warning(f"Optional SBS files not downloaded for {run_date}: {missed}.")
-    failed = [name for name, ok in results.items() if not ok and name not in optional]
+    failed = [name for name, ok in results.items() if not ok]
     if failed:
         raise RuntimeError(
             f"SBS acquisition failed for {failed} on {run_date}. "

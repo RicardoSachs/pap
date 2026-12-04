@@ -143,6 +143,8 @@
 .bm-windows th, .bm-windows td { padding: 8px 6px; }
 .bm-windows th.bm-name, .bm-windows td.bm-name { text-align: left; }
 .bm-windows tr.bm-row-fund td { font-weight: 700; }
+/* As in the SPP tablero's windows: above zero in the text's ink, red below. */
+.bm-windows td.pos { color: var(--text-primary); }
 .bm-windows tr.bm-row-benchmark td.bm-name { font-style: italic; color: var(--text-secondary); }
 .bm-windows tr.bm-row-excess td { border-top: 2px solid var(--s4); font-weight: 600; }
 .bm-windows tr.bm-row-te td { border-top: 2px solid var(--s4); }

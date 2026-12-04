@@ -7,12 +7,16 @@
 #   (none)  a report page with a search and an xls export (url_download).
 #   'form'  the portal's download page: one form, a file-type select and a
 #           date select per type, a button. The browser saves the file
-#           under the portal's own name. 'derivados' is the one so far.
+#           under the portal's own name. 'derivados' is the one so far,
+#           and it is a LEGACY file: it lives in SBS_FILES_LEGACY only
+#           and lands in the share's folder Forwards as yyyymmdd.xlsx.
+#           The default registry - what the scheduled job downloads -
+#           does not carry it.
 #
-# An entry with 'optional': True is downloaded like the rest but nothing
-# waits for it: all_files_present() - the gate of ingest_sbs - ignores it
-# unless asked, and a failed download of it does not fail the day.
-# Nothing ingests 'derivados': the file only lands in its folder.
+# An entry with 'optional': True is a file nothing ingests. It is asked
+# for once, never retried; a download of it that fails is a warning and
+# does not fail the day; a day of a range that lacks only optional files
+# is not reopened; and all_files_present() ignores it unless asked.
 
 from selenium import webdriver
 from selenium.webdriver.common.by import By
@@ -92,18 +96,6 @@ SBS_FILES = {
         'fecha_dropdown_name':'criteriosRepDivDto.campo4',
         'fecha_minima':'24/09/2012',
         'ningun_resultado_enabled': True
-    },
-    # The house's own FX forwards as the SBS values them, per fund and
-    # currency pair (sheet FORWARDS). Raw file only, no pipeline reads it.
-    'derivados': {
-        'folder':'derivados',
-        'mode': 'form',
-        'ext': '.xlsx',
-        'optional': True,
-        'url_landing':'descargas/IrDescargarArchivo.arb?propositoPagina=limpiar&codigoAplicacion=132&codigoOpcion=5&nombreBean=descargasBean',
-        'tipo_archivo': '3',                 # value of the tipArc select
-        'fecha_dropdown_name':'selFec3',     # the date select of that type
-        'ningun_resultado_enabled': False
     }
 }
 
@@ -170,6 +162,19 @@ SBS_FILES_LEGACY = {
         'fecha_dropdown_name':'criteriosRepActFonInv.campo3',
         'fecha_minima':'24/09/2012',
         'ningun_resultado_enabled': True
+    },
+    # The house's own FX forwards as the SBS values them, per fund and
+    # currency pair (sheet FORWARDS). Raw file only, no pipeline reads it:
+    # named yyyymmdd.xlsx, no postfix.
+    'derivados': {
+        'folder':'Forwards',
+        'mode': 'form',
+        'ext': '.xlsx',
+        'optional': True,
+        'url_landing':'descargas/IrDescargarArchivo.arb?propositoPagina=limpiar&codigoAplicacion=132&codigoOpcion=5&nombreBean=descargasBean',
+        'tipo_archivo': '3',                 # value of the tipArc select
+        'fecha_dropdown_name':'selFec3',     # the date select of that type
+        'ningun_resultado_enabled': False
     }
 }
 
@@ -355,10 +360,13 @@ def acquire_range(
             force=force
         )
 
-        statuses = list(day_results.values())
-        if all(s == 'skipped' for s in statuses):
+        missed = _optional_failures(day_results, files_to_download)
+        if missed:
+            logger.warning(f'{run_date}: optional files not downloaded: {missed}.')
+        outcome = _day_outcome(day_results, files_to_download)
+        if outcome == 'skipped':
             skipped.append(run_date)
-        elif any(s == 'failed' for s in statuses):
+        elif outcome == 'failed':
             failed.append(run_date)
             logger.warning(f'{run_date}: partial failure - {day_results}')
         else:
@@ -600,8 +608,11 @@ def _download_day(
             logger.info(f"{file_name} {run_date}: already exists, skipping.")
             continue
 
+        # An optional file is asked for once: for a date the portal has no
+        # file for, every retry is a full timeout, and nothing waits for it.
+        attempts = 1 if file_cfg.get('optional') else max_retries
         success = False
-        for attempt in range(1, max_retries + 1):
+        for attempt in range(1, attempts + 1):
             if file_cfg.get('mode') == 'form':
                 success = _download_form_file(
                     driver, run_date=run_date, file_cfg=file_cfg,
@@ -621,22 +632,46 @@ def _download_day(
                 )
             if success:
                 break
-            if attempt < max_retries:
+            if file_cfg.get('optional'):
+                logger.warning(f"{file_name} {run_date}: not downloaded (optional, not retried).")
+            elif attempt < attempts:
                 logger.warning(
                     f"{file_name} {run_date}: "
-                    f"attempt {attempt}/{max_retries} failed, "
+                    f"attempt {attempt}/{attempts} failed, "
                     f"retrying in {retry_delay}s..."
                 )
                 time.sleep(retry_delay)
             else:
                 logger.error(
                     f"{file_name} {run_date}: "
-                    f"all {max_retries} attempts failed."
+                    f"all {attempts} attempts failed."
                 )
 
         results[file_name] = "ok" if success else "failed"
 
     return results
+
+
+def _optional_failures(day_results: dict, files_to_download: dict) -> list[str]:
+    """The optional files of a day that did not come down."""
+    return [name for name, status in day_results.items()
+            if status == 'failed' and files_to_download[name].get('optional')]
+
+
+def _day_outcome(day_results: dict, files_to_download: dict) -> str:
+    """
+    'skipped' | 'failed' | 'succeeded' for one day of a range, from the
+    per-file results of _download_day. An optional file that failed does
+    not count: nothing ingests it, so the day is judged by the rest.
+    """
+    missed = set(_optional_failures(day_results, files_to_download))
+    statuses = [status for name, status in day_results.items() if name not in missed]
+    if all(s == 'skipped' for s in statuses):
+        return 'skipped'
+    if any(s == 'failed' for s in statuses):
+        return 'failed'
+    return 'succeeded'
+
 
 # Sets the file type and the date on the portal's download form. The date
 # select lists only the last few reporting days, but the server answers
@@ -686,7 +721,10 @@ def _download_form_file(
         logger.info(f"Downloading {file_cfg['folder']}/{output_path.name}")
         # r = cache buster, any number.
         driver.get(f"{SBS_BASE_URL}{file_cfg['url_landing']}&r={int(time.time() * 1000)}")
-        wait_and_click(driver, By.CSS_SELECTOR, 'select[name="tipArc"], select#tipArc')
+        # Presence, not clickability: the script sets the value, and a
+        # click would open the native dropdown over the form.
+        WebDriverWait(driver, 10).until(EC.presence_of_element_located(
+            (By.CSS_SELECTOR, 'select[name="tipArc"], select#tipArc')))
         outcome = driver.execute_script(
             _FORM_SET_JS, 'tipArc', file_cfg['tipo_archivo'],
             file_cfg['fecha_dropdown_name'], fecha_str)
@@ -956,6 +994,9 @@ def _diff_against_raw(
     Returns dates from eligible_dates where at least one expected
     file is missing from data/raw/.
     A date is considered complete only if ALL expected files exist.
+    Optional files are not expected: a day is reopened for a required
+    file only - unless the files asked for are all optional, which is
+    how a range of them alone is brought (--file-types derivados).
 
     :param eligible_dates: Date list as returned as _get_eligible_dates
     :type eligible_dates: list[date]
@@ -963,13 +1004,15 @@ def _diff_against_raw(
     :type files_to_download: dict
     """
     download_dir = _resolve_raw_dir(raw_dir)
+    expected = ([f for f in files_to_download.values() if not f.get('optional')]
+                or list(files_to_download.values()))
 
     missing = []
     for d in eligible_dates:
         date_prefix = d.strftime('%Y%m%d')
         all_present = all(
             (download_dir / f['folder'] / _file_name(d, f)).exists()
-            for f in files_to_download.values()
+            for f in expected
         )
         if not all_present:
             missing.append(d)
@@ -991,8 +1034,9 @@ def all_files_present(
 
     Optional files (entry flag 'optional') do not count unless
     include_optional is set: the ingestion never waits for a file no
-    pipeline reads. The acquisition asks with include_optional=True, so
-    a day that lacks only an optional file still opens the browser.
+    pipeline reads. acquire_sbs.py asks with include_optional=True, so
+    a day that lacks only an optional file still opens the browser when
+    the operator runs it by hand.
     """
     files_to_check = _resolve_file_types(file_types, sbs_files)
     date_prefix = run_date.strftime('%Y%m%d')

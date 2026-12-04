@@ -490,10 +490,12 @@ export default function SppPanelPage() {
                   || (afpOrder.indexOf(x.afp) - afpOrder.indexOf(y.afp)));
               return ofFund.map((r, i) => {
                 const isHouse = r.afp === house;
-                // The house row is bold THROUGHOUT - name and figures -
-                // keeping each figure's sign color: it stands out by
-                // weight, not by color. A benchmark row is an index, not
-                // an AFP: italic name, a dashed rule above.
+                // The house row is bold THROUGHOUT - name and figures - and
+                // shaded: it stands out by weight and ground, its name in
+                // the text's ink like the rest. In every row only a figure
+                // below zero takes a color (red); one above reads in ink.
+                // A benchmark row is an index, not an AFP: italic name, a
+                // dashed rule above.
                 return (
                   <tr key={`f${f}-${r.afp}`}
                     className={`${i === 0 ? 'spp-block' : ''} ${isHouse ? 'spp-house' : ''} ${r.benchmark ? 'spp-benchmark' : ''}`.trim()}>
@@ -502,9 +504,7 @@ export default function SppPanelPage() {
                     )}
                     {/* With the fund in front this is no longer the row's
                         first cell and the global sheet would right-align it. */}
-                    <td className="spp-afp"
-                      style={isHouse ? { color: colorOf(cfg, r.afp, true) } : undefined}>
-                      {r.afp}</td>
+                    <td className="spp-afp">{r.afp}</td>
                     {cols.map((c) => {
                       const unit = withUnit ? c[2] : 'level';
                       const v = r.values[c[0]];

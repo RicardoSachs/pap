@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
 from src.db.onboard import SeriesConflict
+from src.pipelines.analytics.benchmark.removal import BenchmarkInUse
 from web.api.routes._spp_common import XLSX, iso_date
 from web.api.services import benchmarks as svc
 from web.api.services import task_slot as task
@@ -117,6 +118,26 @@ def get_levels(procode: str,
     return result
 
 
+@router.get("/{procode}/windows")
+def get_windows(procode: str) -> dict:
+    """Return windows of the index, its house fund and the fund's excess."""
+    result = svc.windows(procode)
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
+@router.get("/{procode}/risk")
+def get_risk(procode: str,
+             date_from: str | None = Query(None, alias="from"),
+             date_to: str | None = Query(None, alias="to")) -> dict:
+    """Realized volatility, tracking error and information ratio over a window."""
+    result = svc.risk(procode, iso_date(date_from), iso_date(date_to))
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
 @router.get("/{procode}/table")
 def get_table(procode: str,
               limit: int = Query(60, ge=0, le=20000, description="0 = the whole book")) -> dict:
@@ -172,6 +193,30 @@ def post_version(procode: str, body: VersionIn) -> dict:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     return {"ok": True, "version_id": version_id}
+
+
+@router.delete("/{procode}")
+def delete_benchmark(procode: str) -> dict:
+    """Removes a benchmark with its versions, levels and fund link. The
+    dashboard asks the operator to confirm before calling this; the API
+    itself has no undo. Refused while the background task is busy, so a
+    rebuild never writes levels of an index that is being removed."""
+    # Check, then delete: the two are not one step, so a rebuild started
+    # between them can still write levels for a series that is going. The
+    # window is a few milliseconds and the operator would have to start
+    # the rebuild from another tab; accepted for now rather than holding
+    # the task slot for the delete.
+    if task.status().get("active"):
+        raise HTTPException(
+            status_code=409,
+            detail="A task is running; wait for it to finish before removing a benchmark.")
+    try:
+        result = svc.delete(procode)
+    except LookupError:
+        raise _not_found(procode) from None
+    except BenchmarkInUse as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"ok": True, **result}
 
 
 @router.post("/{procode}/materialize")

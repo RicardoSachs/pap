@@ -464,8 +464,15 @@ def last_scheduled_run() -> dict | None:
 # ---- Series (chart) -------------------------------------------------------
 
 def series(fund: int, requested_afps: list[str] | None, metric: str,
-           date_from=None, date_to=None) -> dict:
-    """The lines of one fund: only the requested AFPs' series are read."""
+           date_from=None, date_to=None, benchmarks: bool = False) -> dict:
+    """
+    The lines of one fund: only the requested AFPs' series are read.
+
+    `benchmarks` adds the fund's assigned benchmarks as lines of their own,
+    flagged. It is off by default: a reader that does not ask gets the
+    AFPs and nothing else, as before - the PDF report and any consumer
+    outside the dashboard treat every line as a competitor.
+    """
     metric = _valid_metric(metric)
     fund = int(fund) if int(fund) in afps.funds() else afps.funds()[0]
     names = afps.names()
@@ -480,9 +487,26 @@ def series(fund: int, requested_afps: list[str] | None, metric: str,
             points[sid] = [[str(d), float(v)] for d, v in zip(g["date"], g["price"])]
 
     by_afp = {s["afp"]: s["series_id"] for s in reg}
-    return {"fund": fund, "metric": metric,
-            "series": [{"afp": afp, "points": points.get(by_afp.get(afp), [])}
-                       for afp in requested]}
+    out = [{"afp": afp, "points": points.get(by_afp.get(afp), [])} for afp in requested]
+
+    # The benchmarks assigned to the fund travel as lines of their own
+    # (flagged) when asked for, and only for the unit value: an index has
+    # no fund size.
+    if benchmarks and metric == "valor_cuota":
+        with get_connection() as conn:
+            assigned = _assigned_benchmarks(conn).get(fund, [])
+        if assigned:
+            bench_series = [{"series_id": b["series_id"], "col": b["procode"]} for b in assigned]
+            long_b = _prices(bench_series, date_from, date_to)
+            bench_points: dict[int, list] = {}
+            if not long_b.empty:
+                long_b = long_b.sort_values("date")
+                for sid, g in long_b.groupby("series_id", sort=False):
+                    bench_points[sid] = [[str(d), float(v)] for d, v in zip(g["date"], g["price"])]
+            for b in assigned:
+                out.append({"afp": b["display_name"] or b["procode"], "benchmark": True,
+                            "procode": b["procode"], "points": bench_points.get(b["series_id"], [])})
+    return {"fund": fund, "metric": metric, "series": out}
 
 
 # ---- Performance windows --------------------------------------------------
@@ -691,6 +715,20 @@ def _benchmark_rows(conn, ref: dict, house_returns: dict) -> tuple[list, list, l
     return levels, absolute, relative
 
 
+def return_columns(ref: dict, with_level: bool = True) -> list:
+    """[key, label, unit] per return window, the dated ones labelled from
+    the reference dates (shared with the Benchmarks panel)."""
+    labels = {
+        "d0": _dm(ref["t"]), "d1": _dm(ref["t1"]),
+        "d2": _dm(ref["t2"]), "d3": _dm(ref["t3"]),
+        "m1": _short_month(ref["month"]),
+        "m2": _short_month(ref["month1"]),
+        "a1": ref["year"].strftime("%Y") if ref["year"] else "—",
+    }
+    return [[k, (fixed or labels.get(k, k)), u] for k, fixed, u in RETURN_KEYS
+            if with_level or u != "level"]
+
+
 def windows(day=None, metric: str = "valor_cuota") -> dict:
     """
     Levels, absolute returns and relative returns (house minus each
@@ -759,21 +797,12 @@ def windows(day=None, metric: str = "valor_cuota") -> dict:
 
     level_columns = [[k, (_dmy(ref[k]) if k in ("year", "year1") else _dm(ref[k]))]
                      for k in LEVEL_KEYS]
-    return_labels = {
-        "d0": _dm(ref["t"]), "d1": _dm(ref["t1"]),
-        "d2": _dm(ref["t2"]), "d3": _dm(ref["t3"]),
-        "m1": _short_month(ref["month"]),
-        "m2": _short_month(ref["month1"]),
-        "a1": ref["year"].strftime("%Y") if ref["year"] else "—",
-    }
-    return_columns = [[k, (fixed or return_labels.get(k, k)), u]
-                      for k, fixed, u in RETURN_KEYS]
 
     return {"control": str(control),
             "dates": {k: (str(x) if x else None) for k, x in ref.items()},
             "metric": metric,
             "levels": levels, "absolute": absolute, "relative": relative,
-            "level_columns": level_columns, "return_columns": return_columns}
+            "level_columns": level_columns, "return_columns": return_columns(ref)}
 
 
 # ---- Monthly positions ----------------------------------------------------

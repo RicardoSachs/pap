@@ -57,6 +57,39 @@
 .spp-two-up .panel { margin-bottom: 0; min-width: 0; }
 @media (max-width: 1100px) { .spp-two-up { grid-template-columns: 1fr; } }
 
+/* Benchmarks · Panel: the chart takes three quarters, the performance
+   column one. Same minmax(0, ...) floor as above. */
+.bm-split {
+  display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); gap: 16px;
+  margin-bottom: 16px;
+}
+.bm-split .panel { margin-bottom: 0; min-width: 0; }
+/* In the narrow column a label wraps instead of widening the panel. */
+.bm-split .spp-report { width: 100%; }
+.bm-split .spp-report td:first-child { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 1100px) { .bm-split { grid-template-columns: 1fr; } }
+
+/* Benchmarks · Registry: the editor (form, search results, basket) takes
+   two thirds, the computed series and version history one. */
+@media (min-width: 1101px) {
+  .bm-editor-split { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+}
+
+/* Benchmarks · Panel: the return windows. One fixed grid, the name column
+   set and every window an equal share; under the minimum width the wrapper
+   scrolls instead of clipping digits (the SPP windows table's rule). */
+.bm-windows table { table-layout: fixed; width: 100%; min-width: 1240px; }
+.bm-windows col.bm-col-name { width: 170px; }
+.bm-windows th, .bm-windows td { padding: 8px 6px; }
+.bm-windows th.bm-name, .bm-windows td.bm-name { text-align: left; }
+.bm-windows tr.bm-row-fund td { font-weight: 700; }
+.bm-windows tr.bm-row-benchmark td.bm-name { font-style: italic; color: var(--text-secondary); }
+.bm-windows tr.bm-row-excess td { border-top: 2px solid var(--s4); font-weight: 600; }
+.bm-windows tr.bm-row-te td { border-top: 2px solid var(--s4); }
+.bm-windows th.bm-unit-break, .bm-windows td.bm-unit-break {
+  border-left: 3px solid var(--text-secondary);
+}
+
 /* Small key/value report tables (review reports, run status). */
 .spp-report { border-collapse: collapse; margin-top: 10px; min-width: 60%; }
 .spp-report td {

@@ -48,9 +48,11 @@ def get_series(
     metric: str = Query("valor_cuota"),
     date_from: str | None = Query(None, alias="from"),
     date_to: str | None = Query(None, alias="to"),
+    benchmarks: bool = Query(False, description="add the fund's assigned benchmarks, flagged"),
 ) -> dict:
     requested = [a.strip().upper() for a in afps.split(",") if a.strip()]
-    return svc.series(fund, requested, metric, iso_date(date_from), iso_date(date_to))
+    return svc.series(fund, requested, metric, iso_date(date_from), iso_date(date_to),
+                      benchmarks=benchmarks)
 
 
 @router.get("/windows")

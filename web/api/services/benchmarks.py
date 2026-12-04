@@ -11,14 +11,16 @@ from __future__ import annotations
 import io
 import logging
 
+import numpy as np
 import pandas as pd
 
 from src.db import onboard
 from src.db.connection import get_connection
 from src.db.queries import get_entity_id
-from src.pipelines.analytics.benchmark import definitions
+from src.pipelines.analytics.benchmark import definitions, removal
 from src.pipelines.analytics.benchmark.materialize import SOURCE_MODEL, materialize
 from src.pipelines.prices.sbs.valor_cuota import afps
+from web.api.services import spp
 from web.api.services.spp import read as read_book, recent_cut
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,18 @@ def create(procode: str, display_name: str, base_currency: str = "PEN",
             definitions.assign(conn, bench["portfolio_id"], entity_id)
             bench = definitions.benchmark_by_procode(conn, bench["procode"])
         return _summary(conn, bench)
+
+
+def delete(procode: str) -> dict:
+    """
+    Removes a benchmark with its versions, levels and fund link. One
+    transaction: either everything goes or nothing does.
+    """
+    with get_connection() as conn:
+        result = removal.delete_benchmark(conn, _portfolio_id(conn, procode))
+    logger.info(f"benchmark {result['procode']} (portfolio_id={result['portfolio_id']}) "
+                f"removed: {result['removed']}")
+    return result
 
 
 def _portfolio_id(conn, procode: str) -> int:
@@ -340,3 +354,161 @@ def benchmark_table(procode: str, limit: int | None) -> dict | None:
     return {"procode": procode, "display_name": bench["display_name"] or procode,
             "columns": [{"col": procode, "label": bench["display_name"] or procode}],
             "rows": rows, "missing": missing, "dates": len(rows)}
+
+
+# ---- The Panel: return windows and risk -------------------------------------
+# The same windows the SPP tablero shows, for one index: its own returns,
+# the house fund it is assigned to, and the fund's excess over it. An
+# assigned index is read on the valor cuota closing grid (forward-filled,
+# as in the SPP tables, so the two screens print the same figures); an
+# unassigned one on its own dates.
+
+MIN_RISK_OBSERVATIONS = 20
+# The windows long enough to carry a tracking error: from three months on.
+# A daily or a monthly column has too few returns to say anything.
+RISK_WINDOW_KEYS = ("m3", "m6", "ytd", "fy", "m12", "a3", "a5", "a10")
+
+
+def _own_dates(conn, series_id: int) -> list:
+    cur = conn.cursor()
+    cur.execute("SELECT date FROM fact_prices WHERE series_id = %s ORDER BY date", (series_id,))
+    return [r["date"] for r in cur.fetchall()]
+
+
+def windows(procode: str) -> dict | None:
+    """Return windows of one benchmark; None when it does not exist."""
+    with get_connection() as conn:
+        bench = definitions.benchmark_by_procode(conn, procode)
+        if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:
+            return None
+        name = bench["display_name"] or procode
+        empty = {"procode": procode, "control": None, "dates": {}, "columns": [], "rows": []}
+        if bench["series_id"] is None:
+            return empty
+        fund = _fund_of(bench.get("assigned_procode"))
+        reg = spp._registry(["valor_cuota"]) if fund is not None else []
+        house_name = spp.house() if fund is not None else None
+        house_col = next((s["col"] for s in reg
+                          if s["fund"] == fund and s["afp"] == house_name), None)
+        dates = spp._grid(reg) if house_col else []
+        if not dates:
+            house_col = None
+            dates = _own_dates(conn, bench["series_id"])
+        if not dates:
+            return empty
+        ref = spp.reference_dates(dates, dates[-1])
+        stored = spp._levels_at_or_before(conn, [bench["series_id"]], ref.values())
+        lv = stored.get(bench["series_id"], {})
+
+    keys = [k for k, _, u in spp.RETURN_KEYS if u != "level"]
+    own = spp._window_returns({k: (lv.get(d) if d is not None else None) for k, d in ref.items()})
+    rows = [{"label": name, "kind": "benchmark", "values": {k: own.get(k) for k in keys}}]
+    if house_col:
+        at = spp._at([s for s in reg if s["col"] == house_col], ref.values()).get(house_col, {})
+        fund_r = spp._window_returns({k: (at.get(d) if d is not None else None)
+                                      for k, d in ref.items()})
+        label = f"{house_name} F{fund}"
+        rows.insert(0, {"label": label, "kind": "fund",
+                        "values": {k: fund_r.get(k) for k in keys}})
+        rows.append({"label": "Excess", "kind": "excess",
+                     "values": spp._excess(fund_r, own, keys)})
+        rows += _risk_rows(procode, [s for s in reg if s["col"] == house_col], ref, keys)
+    return {"procode": procode, "control": str(ref["t"]),
+            "dates": {k: (str(x) if x else None) for k, x in ref.items()},
+            "columns": spp.return_columns(ref, with_level=False), "rows": rows}
+
+
+def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list) -> list[dict]:
+    """
+    The tracking error and information ratio rows of the windows table:
+    the fund against the index over each window of RISK_WINDOW_KEYS, from
+    the window's base close to the control date. Both series are read
+    once, from the oldest base on.
+    """
+    # YTD is based on the close ref calls "year"; the rest share their key.
+    base_of = {k: ref.get("year" if k == "ytd" else k) for k in RISK_WINDOW_KEYS}
+    bases = {k: d for k, d in base_of.items() if d is not None}
+    te = {k: None for k in keys}
+    ir = {k: None for k in keys}
+    if bases:
+        first, last = min(bases.values()), ref["t"]
+        df = levels(procode, first, last)
+        own = pd.Series(df["level"].to_numpy(dtype=float), index=list(df["date"]))
+        prices = spp._prices(fund_series, first, last)
+        fund = pd.Series(prices["price"].astype(float).to_numpy(), index=list(prices["date"]))
+        for k, base in bases.items():
+            m = risk_metrics(own[own.index >= base], fund[fund.index >= base])
+            te[k], ir[k] = m["tracking_error"], m["information_ratio"]
+    return [{"label": "Tracking error", "kind": "te", "unit": "pct", "values": te},
+            {"label": "Information ratio", "kind": "ir", "unit": "ratio", "values": ir}]
+
+
+def risk_metrics(bench: pd.Series, fund: pd.Series | None = None) -> dict:
+    """
+    Realized risk from two level series indexed by date. Volatility is the
+    annualized standard deviation of daily log returns; the tracking error
+    that of the fund's return minus the index's, on the dates BOTH quote;
+    the information ratio the annualized mean of that difference over the
+    tracking error. The year is counted in the observations the window
+    actually has (returns per calendar year), not an assumed 252. Any
+    figure with fewer than MIN_RISK_OBSERVATIONS returns is None.
+    """
+    out = {"volatility": None, "fund_volatility": None, "tracking_error": None,
+           "information_ratio": None, "active_return": None, "observations": 0,
+           "from": None, "to": None}
+
+    def returns(levels: pd.Series) -> tuple[pd.Series, float]:
+        levels = levels.dropna().sort_index()
+        levels = levels[levels > 0]
+        if len(levels) < 2:
+            return pd.Series(dtype=float), 0.0
+        r = np.log(levels).diff().iloc[1:]
+        days = (pd.Timestamp(levels.index[-1]) - pd.Timestamp(levels.index[0])).days
+        return r, (len(r) / (days / 365.25) if days > 0 else 0.0)
+
+    r_b, per_year = returns(bench)
+    if len(r_b) >= MIN_RISK_OBSERVATIONS:
+        out["volatility"] = float(r_b.std(ddof=1) * np.sqrt(per_year))
+    if fund is None:
+        out["observations"] = int(len(r_b))
+        if len(r_b):
+            out["from"], out["to"] = str(bench.dropna().index.min()), str(bench.dropna().index.max())
+        return out
+
+    both = pd.concat([bench.rename("b"), fund.rename("f")], axis=1, join="inner").dropna()
+    r_cb, per_year = returns(both["b"])
+    r_cf, _ = returns(both["f"])
+    out["observations"] = int(len(r_cb))
+    if len(both):
+        out["from"], out["to"] = str(both.index.min()), str(both.index.max())
+    if len(r_cb) < MIN_RISK_OBSERVATIONS:
+        return out
+    active = r_cf - r_cb
+    te = float(active.std(ddof=1) * np.sqrt(per_year))
+    out["fund_volatility"] = float(r_cf.std(ddof=1) * np.sqrt(per_year))
+    out["tracking_error"] = te
+    out["active_return"] = float(active.mean() * per_year)
+    out["information_ratio"] = out["active_return"] / te if te > 0 else None
+    return out
+
+
+def risk(procode: str, date_from=None, date_to=None) -> dict | None:
+    """Realized risk of one benchmark over a window, against the house
+    fund it is assigned to when there is one; None when it does not exist."""
+    with get_connection() as conn:
+        bench = definitions.benchmark_by_procode(conn, procode)
+    if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:
+        return None
+    df = levels(procode, date_from, date_to)
+    own = pd.Series(df["level"].to_numpy(dtype=float), index=list(df["date"]))
+    fund = _fund_of(bench.get("assigned_procode"))
+    fund_levels, label = None, None
+    if fund is not None:
+        house_name = spp.house()
+        reg = spp._registry(["valor_cuota"], funds=[fund], names=[house_name])
+        prices = spp._prices(reg, date_from, date_to)
+        if not prices.empty:
+            fund_levels = pd.Series(prices["price"].astype(float).to_numpy(),
+                                    index=list(prices["date"]))
+            label = f"{house_name} F{fund}"
+    return {"procode": procode, "fund": label, **risk_metrics(own, fund_levels)}

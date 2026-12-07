@@ -9,14 +9,16 @@
 // each one's line next to it over the same window, and the dates each
 // series went without a quote, which the index alone does not show; then
 // the return windows of the SPP
-// tablero for the index, its fund and the fund's excess; and last, the
-// rolling tracking error of every AFP's fund of that type against the
-// index, over a window of daily returns the operator types, and the
-// rolling alpha of the house fund against the index or another AFP, with
-// the distribution of those figures and where the last one stands in it.
+// tablero for the index, its fund and the fund's excess, with the tracking
+// error, information ratio and beta of each window; and last, the rolling
+// tracking error and the rolling beta of every AFP's fund of that type
+// against the index, each over a window of daily returns the operator
+// types, and the rolling alpha of the house fund against the index and
+// any of the other AFPs - one line and one distribution per reference
+// picked, laid over each other - with where the last figure stands.
 //
 // Everything comes from /api/benchmarks (levels, versions, constituents,
-// windows, risk, rolling-te, rolling-alpha)
+// windows, risk, rolling-te, rolling-beta, rolling-alpha)
 // and, for the overlay, /api/spp/series. Nothing here is written.
 // ---------------------------------------------------------------------------
 'use client';
@@ -40,7 +42,7 @@ const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr:
 const METHODS = {
   buy_and_hold: 'Manual rebalancing', fixed_weights: 'Fixed weights (periodic rebalancing)', heuristic: 'Heuristic',
 };
-// Daily returns in each window of the rolling tracking error.
+// Daily returns in each window of the rolling charts.
 const ROLLING_DEFAULT = 60;
 const ROLLING_MIN = 5;
 const ROLLING_MAX = 2520;
@@ -137,11 +139,18 @@ export default function BenchmarksPanelPage() {
     return () => clearTimeout(timer);
   }, [rollText, rollValid]);
 
-  // Rolling alpha of the house fund: its own window, and what it is
-  // measured against ('benchmark' or an AFP's name).
+  // Rolling beta of every AFP: its own window.
+  const betaWin = useWindowInput();
+  const [betas, setBetas] = useState(null);
+
+  // Rolling alpha of the house fund: its own window, and the references it
+  // is measured against ('benchmark', AFP names), one line each. `alphas`
+  // holds one answer per reference; the options outlive a reload so the
+  // buttons do not blink while the lines are read again.
   const alphaWin = useWindowInput();
-  const [against, setAgainst] = useState('benchmark');
-  const [alpha, setAlpha] = useState(null);
+  const [against, setAgainst] = useState(['benchmark']);
+  const [alphas, setAlphas] = useState(null);
+  const [alphaOptions, setAlphaOptions] = useState([]);
 
   useEffect(() => {
     apiGet('/api/benchmarks').then((j) => {
@@ -269,18 +278,55 @@ export default function BenchmarksPanelPage() {
     hovertemplate: `<b>${s.afp}</b>  %{y:,.2f}%<extra></extra>`,
   })), [rolling, cfg]);
 
-  // Another benchmark may sit on another fund type: back to the index.
-  useEffect(() => { setAgainst('benchmark'); }, [selected]);
+  // Rolling beta of every AFP: same benchmark, same dates, its own window.
   useEffect(() => {
-    if (!selected || !from || !to) { setAlpha(null); return undefined; }
+    if (!selected || !from || !to) { setBetas(null); return undefined; }
     let live = true;
-    setAlpha(null);
-    const q = new URLSearchParams({ window: String(alphaWin.value), against, from, to });
-    apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/rolling-alpha?${q}`)
-      .then((j) => { if (live) setAlpha(j); })
-      .catch(() => { if (live) setAlpha({ points: [], options: [], stats: {} }); });
+    setBetas(null);
+    const q = new URLSearchParams({ window: String(betaWin.value), from, to });
+    apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/rolling-beta?${q}`)
+      .then((j) => { if (live) setBetas(j); })
+      .catch(() => { if (live) setBetas({ series: [] }); });
+    return () => { live = false; };
+  }, [selected, from, to, betaWin.value]);
+
+  const betaTraces = useMemo(() => (betas?.series || []).filter((s) => s.points.length).map((s) => ({
+    x: s.points.map((p) => p[0]), y: s.points.map((p) => p[1]),
+    type: 'scatter', mode: 'lines', name: s.afp, short: shortAfp(s.afp),
+    line: { color: colorOf(cfg, s.afp, true) || grayLine(0.8), width: s.house ? 2.6 : 1.6 },
+    hovertemplate: `<b>${s.afp}</b>  %{y:,.2f}<extra></extra>`,
+  })), [betas, cfg]);
+
+  // Another benchmark may sit on another fund type: back to the index.
+  useEffect(() => {
+    setAgainst((list) => (list.length === 1 && list[0] === 'benchmark' ? list : ['benchmark']));
+    setAlphaOptions([]);
+  }, [selected]);
+  // One read per reference picked; a reference that fails is left out.
+  useEffect(() => {
+    if (!selected || !from || !to) { setAlphas(null); return undefined; }
+    let live = true;
+    setAlphas(null);
+    Promise.all(against.map((key) => {
+      const q = new URLSearchParams({ window: String(alphaWin.value), against: key, from, to });
+      return apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/rolling-alpha?${q}`)
+        .catch(() => ({ against: key, points: [], options: [], stats: {} }));
+    })).then((all) => {
+      if (!live) return;
+      setAlphas(all);
+      const options = all.find((a) => a.options?.length)?.options;
+      if (options) setAlphaOptions(options);
+    });
     return () => { live = false; };
   }, [selected, from, to, alphaWin.value, against]);
+  // A press adds a reference or takes it away; one always stays. The list
+  // keeps the order of the buttons, so a line keeps its place and color.
+  const toggleAgainst = (key) => setAgainst((list) => {
+    const next = list.includes(key) ? list.filter((k) => k !== key) : [...list, key];
+    if (!next.length) return list;
+    const order = alphaOptions.map((o) => o.key);
+    return [...next].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  });
 
   const ct = chartTheme();
   const traces = useMemo(() => {
@@ -349,27 +395,43 @@ export default function BenchmarksPanelPage() {
     : `${(v * 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
   const fmtRatio = (v) => (v == null ? '-'
     : `${v > 0 ? '+' : ''}${v.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+  const fmtPlain = (v) => (v == null ? '-'
+    : v.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   // A thick rule where the unit changes (basis points -> percent), as in
   // the SPP tables.
   const winCols = win?.columns || [];
   const unitBreak = new Set(winCols.filter((c, i) => i > 0 && c[2] !== winCols[i - 1][2]).map((c) => c[0]));
-  // Rolling alpha: the line, the histogram of its values, and the rules
-  // both share - the mean, one and two standard deviations, the last value.
-  const aStats = alpha?.stats || {};
-  const aPoints = alpha?.points || [];
-  const houseLine = colorOf(cfg, houseName, true) || ct.brand;
-  const alphaTraces = aPoints.length ? [{
-    x: aPoints.map((p) => p[0]), y: aPoints.map((p) => p[1] * 100),
-    type: 'scatter', mode: 'lines', name: `Alpha vs ${alpha.reference}`,
-    short: `${shortAfp(houseName)} vs ${against === 'benchmark' ? shortBenchmark(fund) : shortAfp(against)}`,
-    line: { color: houseLine, width: 2.2 },
-    hovertemplate: '<b>Alpha</b>  %{y:+,.2f}%<extra></extra>',
-  }] : [];
-  const histTraces = aPoints.length ? [{
-    x: aPoints.map((p) => p[1] * 100), type: 'histogram', nbinsx: 30, name: 'Dates',
-    marker: { color: grayLine(0.45) },
-    hovertemplate: '%{x}%  ·  %{y} dates<extra></extra>',
-  }] : [];
+  // Rolling alpha: one line and one histogram per reference, each in the
+  // reference's color (the index in its black, an AFP in its own), the
+  // histograms on the same bins so they can be read over each other. With
+  // one reference both charts carry its rules - the mean, one and two
+  // standard deviations; with several, only where each last value stands.
+  const refColor = (key) => (key === 'benchmark' ? benchmarkInk() : colorOf(cfg, key, true) || grayLine(0.8));
+  const refShort = (key) => (key === 'benchmark' ? shortBenchmark(fund) : shortAfp(key));
+  const shownAlphas = (alphas || []).filter((a) => a.points?.length);
+  const severalAlphas = shownAlphas.length > 1;
+  const alphaRefs = shownAlphas.map((a) => a.reference).join(', ');
+  const aStats = shownAlphas.length === 1 ? shownAlphas[0].stats : {};
+  const alphaTraces = shownAlphas.map((a) => ({
+    x: a.points.map((p) => p[0]), y: a.points.map((p) => p[1] * 100),
+    type: 'scatter', mode: 'lines', name: `Alpha vs ${a.reference}`,
+    short: severalAlphas ? `vs ${refShort(a.against)}` : `${shortAfp(houseName)} vs ${refShort(a.against)}`,
+    line: { color: refColor(a.against), width: 2.2 },
+    hovertemplate: `<b>vs ${a.reference}</b>  %{y:+,.2f}%<extra></extra>`,
+  }));
+  const alphaValues = shownAlphas.flatMap((a) => a.points.map((p) => p[1] * 100));
+  const alphaLo = Math.min(...alphaValues);
+  const alphaBin = (Math.max(...alphaValues) - alphaLo) / 30;
+  const histTraces = shownAlphas.map((a) => ({
+    x: a.points.map((p) => p[1] * 100), type: 'histogram', name: `vs ${a.reference}`,
+    // Thirty bins over all the references together; the last edge a hair
+    // past the largest value so that it falls inside a bin.
+    ...(alphaBin > 0
+      ? { autobinx: false, xbins: { start: alphaLo, end: alphaLo + alphaBin * 30.001, size: alphaBin } }
+      : { nbinsx: 30 }),
+    marker: { color: refColor(a.against) }, opacity: severalAlphas ? 0.45 : 0.5,
+    hovertemplate: `vs ${a.reference}  ·  %{x}%  ·  %{y} dates<extra></extra>`,
+  }));
   const sigmaRules = (aStats.std > 0 ? [-2, -1, 0, 1, 2] : aStats.mean != null ? [0] : []).map((k) => ({
     k, at: (aStats.mean + k * (aStats.std || 0)) * 100,
     line: { color: ct.muted, width: k === 0 ? 1.4 : 1, dash: k === 0 ? 'solid' : 'dot' },
@@ -406,6 +468,9 @@ export default function BenchmarksPanelPage() {
   );
   const rollLabels = endLabels(rollTraces, {
     plotPx: 420 - 10 - 60, value: labelValue(2, '%'), boldOver: 2, includeY: [0] });
+  // Beta 1 is the index itself: the rule every line is read against.
+  const betaLabels = endLabels(betaTraces, {
+    plotPx: 420 - 10 - 60, value: labelValue(2), boldOver: 2, includeY: [1] });
   const alphaLabels = endLabels(alphaTraces, {
     plotPx: 400 - 10 - 50, value: labelValue(2, '%', true), boldOver: 2,
     includeY: [0, ...sigmaRules.map((r) => r.at)] });
@@ -654,16 +719,19 @@ export default function BenchmarksPanelPage() {
                     // The risk rows carry their own unit: a tracking error
                     // is a percent in every column, an information ratio a
                     // plain number.
-                    const risky = r.kind === 'te' || r.kind === 'ir';
+                    const risky = r.kind === 'te' || r.kind === 'ir' || r.kind === 'beta';
+                    // A tracking error and a beta are sizes, not gains: no tone.
+                    const plain = r.kind === 'te' || r.kind === 'beta';
                     return (
                       <tr key={r.kind} className={`bm-row-${r.kind}`}>
                         <td className="bm-name">{r.label}</td>
                         {winCols.map((c) => {
                           const v = r.values[c[0]];
-                          const tone = r.kind === 'te' ? '' : sign(risky ? +v?.toFixed(2) : shownValue(v, c[2], digits));
+                          const tone = plain ? '' : sign(risky ? +v?.toFixed(2) : shownValue(v, c[2], digits));
                           const cls = v == null ? 'num dim' : `num ${tone}`;
                           const text = r.kind === 'te' ? fmtPct(v) : r.kind === 'ir' ? fmtRatio(v)
-                            : fmtReturn(v, c[2], 'valor_cuota', digits);
+                            : r.kind === 'beta' ? fmtPlain(v)
+                              : fmtReturn(v, c[2], 'valor_cuota', digits);
                           return (
                             <td key={c[0]} className={cls + (unitBreak.has(c[0]) ? ' bm-unit-break' : '')}>{text}</td>
                           );
@@ -678,7 +746,7 @@ export default function BenchmarksPanelPage() {
               percent. Trailing windows count back from the control date; 3Y, 5Y and 10Y are annualized.
               FY is the fiscal year, 31/10 to 31/10. The daily columns are that day's move, not cumulative.
               {win.rows.length > 1
-                ? ' Tracking error (annualized, in percent in every column) and information ratio are the fund against the index over each window of more than one day, from the daily returns inside it. The short ones (5D, MTD, the months) stand on very few returns: read them as an indication. A window is left empty when the fund or the index has no data by its base date. The control date and the bases are the unit value book\'s closes; the index is read at its last level on or before each one.'
+                ? ' Tracking error (annualized, in percent in every column), information ratio and beta are the fund against the index over each window of more than one day, from the daily returns inside it; beta is the slope of the fund\'s daily returns on the index\'s (1 moves with it, under 1 moves less). The short ones (5D, MTD, the months) stand on very few returns: read them as an indication. A window is left empty when the fund or the index has no data by its base date. The control date and the bases are the unit value book\'s closes; the index is read at its last level on or before each one.'
                 : ' The dates are the index\'s own: it is not assigned to a fund.'}</p>
           </>
         ) : !selected
@@ -739,12 +807,63 @@ export default function BenchmarksPanelPage() {
       <div className="panel">
         <div className="bm-roll-header">
           <div className="panel-title" style={{ margin: 0 }}>
-            Rolling alpha{houseName && fund != null ? ` · ${houseName} F${fund}` : ''} vs {alpha?.reference || current?.display_name || '—'}</div>
+            Rolling beta{fund != null ? ` · Fund ${fund}` : ''} vs {current?.display_name || '—'}</div>
           <div className="bm-roll-tools">
-            {(alpha?.options?.length > 1) && (
+            <label htmlFor="bm-beta-window">Window (days)</label>
+            <input id="bm-beta-window" className={`date-input${betaWin.valid ? '' : ' bm-roll-bad'}`}
+              type="number" min={ROLLING_MIN} max={ROLLING_MAX} step="1" value={betaWin.text}
+              title={`Daily returns in each window, ${ROLLING_MIN} to ${nInt(ROLLING_MAX)}`}
+              onChange={(e) => betaWin.setText(e.target.value)} />
+            <DataDownload traces={betaTraces}
+              name={fileName(`${title} · rolling beta ${betaWin.value}d · ${windowLabel}`)} />
+          </div>
+        </div>
+        {!betaWin.valid && (
+          <p className="page-sub neg" style={{ margin: '6px 0 0', textAlign: 'right' }}>
+            The window is a whole number of days between {ROLLING_MIN} and {nInt(ROLLING_MAX)}
+            {betaTraces.length ? `; still showing ${nInt(betaWin.value)}.` : '.'}</p>
+        )}
+        {betaTraces.length ? (
+          <>
+            <PlotlyChart
+              data={betaTraces}
+              style={{ width: '100%', height: 420 }}
+              layout={{
+                margin: { l: 70, r: Math.max(20, betaLabels.margin), t: 10, b: 60 },
+                hovermode: 'x unified', showlegend: false,
+                xaxis: { hoverformat: '%d %b %Y', range: betaLabels.xRange },
+                yaxis: { type: 'linear', title: 'Beta to the index', range: betaLabels.yRange },
+                shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: 1, y1: 1,
+                  line: { color: ct.muted, width: 1, dash: 'dot' } }],
+                annotations: betaLabels.annotations,
+              }}
+            />
+            <p className="page-sub dim" style={{ margin: '6px 0 0' }}>
+              Each point is the beta of that AFP's Fund {fund} to the index over the {nInt(betaWin.value)} daily
+              returns ending on that date: the slope of the fund's daily returns on the index's, on the
+              dates both quote. At 1 (the dotted rule) the fund moves with the index; under 1 it moves
+              less than the index, over 1 more. {windowLabel} shown: the series are read from further
+              back, so the first date already has its whole window.
+            </p>
+          </>
+        ) : !selected
+          ? <p className="page-sub dim">No benchmark to show.</p>
+          : betas == null
+            ? <div className="loading">Loading…</div>
+            : fund == null
+              ? <p className="page-sub dim">The index is not assigned to a fund: assign it in <b>Registry</b> to compare it with the AFPs' funds.</p>
+              : <p className="page-sub dim">Not enough common history for a window of {nInt(betaWin.value)} days in this period: shorten the window or pick a longer period.</p>}
+      </div>
+
+      <div className="panel">
+        <div className="bm-roll-header">
+          <div className="panel-title" style={{ margin: 0 }}>
+            Rolling alpha{houseName && fund != null ? ` · ${houseName} F${fund}` : ''} vs {alphaRefs || current?.display_name || '—'}</div>
+          <div className="bm-roll-tools">
+            {(alphaOptions.length > 1) && (
               <>
-                <label>Against</label>
-                <SppSeg items={alpha.options.map((o) => [o.label, o.key])} value={against} onChange={setAgainst} />
+                <label title="One line and one distribution per reference picked">Against</label>
+                <SppSeg multi items={alphaOptions.map((o) => [o.label, o.key])} value={against} onChange={toggleAgainst} />
               </>
             )}
             <label htmlFor="bm-alpha-window">Window (days)</label>
@@ -753,7 +872,7 @@ export default function BenchmarksPanelPage() {
               title={`Daily returns in each window, ${ROLLING_MIN} to ${nInt(ROLLING_MAX)}`}
               onChange={(e) => alphaWin.setText(e.target.value)} />
             <DataDownload traces={alphaTraces}
-              name={fileName(`${title} · rolling alpha ${alphaWin.value}d vs ${alpha?.reference || ''} · ${windowLabel}`)} />
+              name={fileName(`${title} · rolling alpha ${alphaWin.value}d vs ${alphaRefs} · ${windowLabel}`)} />
           </div>
         </div>
         {!alphaWin.valid && (
@@ -788,43 +907,76 @@ export default function BenchmarksPanelPage() {
                 style={{ width: '100%', height: 400 }}
                 layout={{
                   margin: { l: 46, r: 16, t: 26, b: 50 },
-                  showlegend: false, bargap: 0.04,
+                  showlegend: false, bargap: 0.04, barmode: 'overlay',
                   xaxis: { title: 'Alpha', ticksuffix: '%' },
                   yaxis: { title: 'Dates' },
                   shapes: [
                     ...sigmaRules.map((r) => ({
                       type: 'line', yref: 'paper', y0: 0, y1: 1, xref: 'x', x0: r.at, x1: r.at, line: r.line })),
-                    { type: 'line', yref: 'paper', y0: 0, y1: 1, xref: 'x', x0: aStats.last * 100, x1: aStats.last * 100,
-                      line: { color: houseLine, width: 2.4 } },
+                    ...shownAlphas.map((a) => ({
+                      type: 'line', yref: 'paper', y0: 0, y1: 1, xref: 'x', x0: a.stats.last * 100, x1: a.stats.last * 100,
+                      line: { color: refColor(a.against), width: 2.4 } })),
                   ],
                   annotations: [
                     ...sigmaRules.map((r) => ({
                       yref: 'paper', y: 1, yanchor: 'bottom', xref: 'x', x: r.at, text: sigmaLabel(r.k),
                       showarrow: false, font: { size: 10, color: ct.muted } })),
-                    { yref: 'paper', y: 0.92, xref: 'x', x: aStats.last * 100, xanchor: 'left', xshift: 4,
-                      text: `now${aStats.z == null ? '' : ` ${fmtSigma(aStats.z)}`}`, showarrow: false,
-                      font: { size: 11, color: houseLine } },
+                    // One under the other, so two last values close together
+                    // do not write over each other.
+                    ...shownAlphas.map((a, i) => ({
+                      yref: 'paper', y: 0.92 - i * 0.08, xref: 'x', x: a.stats.last * 100, xanchor: 'left', xshift: 4,
+                      text: `${severalAlphas ? `${refShort(a.against)} ` : ''}now${a.stats.z == null ? '' : ` ${fmtSigma(a.stats.z)}`}`,
+                      showarrow: false, font: { size: 11, color: refColor(a.against) } })),
                   ],
                 }}
               />
             </div>
-            <p className="page-sub" style={{ margin: '6px 0 0' }}>
-              At {fDate(aPoints[aPoints.length - 1][0])} the alpha is <b className={sign(+(aStats.last * 100).toFixed(2))}>{fmtSigned(aStats.last)}</b>
-              {aStats.z == null ? '' : <>, <b>{fmtSigma(aStats.z)}</b> from the mean</>}
-              {' '}(mean {fmtSigned(aStats.mean)}{aStats.std == null ? '' : `, standard deviation ${fmtPct(aStats.std)}`}):
-              {' '}{fmtPct(aStats.percentile)} of the {nInt(aStats.count)} dates shown were at or below it.
-            </p>
+            {severalAlphas ? (
+              <div className="table-wrap bm-alpha-stats">
+                <table>
+                  <thead><tr>
+                    <th className="bm-name">Against</th><th>Alpha now</th><th>From the mean</th><th>Mean</th>
+                    <th>Std deviation</th><th>At or below</th><th>Dates</th><th>Last date</th>
+                  </tr></thead>
+                  <tbody>
+                    {shownAlphas.map((a) => (
+                      <tr key={a.against}>
+                        <td className="bm-name">
+                          <span className="bm-swatch" style={{ background: refColor(a.against) }} />{a.reference}</td>
+                        <td className={`num ${sign(+(a.stats.last * 100).toFixed(2))}`}>{fmtSigned(a.stats.last)}</td>
+                        <td className="num">{a.stats.z == null ? '-' : fmtSigma(a.stats.z)}</td>
+                        <td className="num">{fmtSigned(a.stats.mean)}</td>
+                        <td className="num">{fmtPct(a.stats.std)}</td>
+                        <td className="num">{fmtPct(a.stats.percentile)}</td>
+                        <td className="num">{nInt(a.stats.count)}</td>
+                        <td className="num">{fDate(a.points[a.points.length - 1][0])}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="page-sub" style={{ margin: '6px 0 0' }}>
+                At {fDate(shownAlphas[0].points[shownAlphas[0].points.length - 1][0])} the alpha is <b className={sign(+(aStats.last * 100).toFixed(2))}>{fmtSigned(aStats.last)}</b>
+                {aStats.z == null ? '' : <>, <b>{fmtSigma(aStats.z)}</b> from the mean</>}
+                {' '}(mean {fmtSigned(aStats.mean)}{aStats.std == null ? '' : `, standard deviation ${fmtPct(aStats.std)}`}):
+                {' '}{fmtPct(aStats.percentile)} of the {nInt(aStats.count)} dates shown were at or below it.
+              </p>
+            )}
             <p className="page-sub dim" style={{ margin: '4px 0 0' }}>
               Alpha is {houseName} F{fund}'s return over the {nInt(alphaWin.value)} daily returns ending on each date
-              minus that of {alpha.reference} over the same dates; not annualized. The distribution and its
-              mean and standard deviations are those of the dates shown ({windowLabel}): a longer period gives
-              the last figure more history to stand against. Consecutive dates share most of their window,
-              so the figures are not independent draws.
+              minus that of {severalAlphas ? 'each reference' : alphaRefs} over the same dates; not annualized.
+              {severalAlphas
+                ? ' Each reference has its line and its distribution in its own color, on the same bins; a vertical rule marks where its last figure stands. '
+                : ' '}
+              The distribution and its mean and standard deviations are those of the dates shown ({windowLabel}): a
+              longer period gives the last figure more history to stand against. Consecutive dates share most of
+              their window, so the figures are not independent draws.
             </p>
           </>
         ) : !selected
           ? <p className="page-sub dim">No benchmark to show.</p>
-          : alpha == null
+          : alphas == null
             ? <div className="loading">Loading…</div>
             : fund == null
               ? <p className="page-sub dim">The index is not assigned to a fund: assign it in <b>Registry</b> to measure the fund's alpha.</p>

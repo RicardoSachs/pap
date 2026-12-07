@@ -468,10 +468,10 @@ def windows(procode: str, day=None) -> dict | None:
 
 def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list) -> list[dict]:
     """
-    The tracking error and information ratio rows of the windows table:
-    the fund against the index over each window of RISK_WINDOWS, between
-    the window's base close and its end close, annualized. Both series
-    are read once, from the oldest base on.
+    The tracking error, information ratio and beta rows of the windows
+    table: the fund against the index over each window of RISK_WINDOWS,
+    between the window's base close and its end close (the first two
+    annualized). Both series are read once, from the oldest base on.
 
     A window gets a figure only when BOTH series already quoted by its
     base close: an index born in March has no 12M or 3Y tracking error,
@@ -481,6 +481,7 @@ def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list) -> 
     spans = {k: s for k, s in spans.items() if s[0] is not None and s[1] is not None}
     te = {k: None for k in keys}
     ir = {k: None for k in keys}
+    beta = {k: None for k in keys}
     if spans:
         first = min(s[0] for s in spans.values()) - dt.timedelta(days=COVERAGE_LOOKBACK_DAYS)
         last = ref["t"]
@@ -494,9 +495,10 @@ def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list) -> 
             m = risk_metrics(own[(own.index >= base) & (own.index <= end)],
                              fund[(fund.index >= base) & (fund.index <= end)],
                              min_observations=MIN_WINDOW_OBSERVATIONS)
-            te[k], ir[k] = m["tracking_error"], m["information_ratio"]
+            te[k], ir[k], beta[k] = m["tracking_error"], m["information_ratio"], m["beta"]
     return [{"label": "Tracking error", "kind": "te", "unit": "pct", "values": te},
-            {"label": "Information ratio", "kind": "ir", "unit": "ratio", "values": ir}]
+            {"label": "Information ratio", "kind": "ir", "unit": "ratio", "values": ir},
+            {"label": "Beta", "kind": "beta", "unit": "ratio", "values": beta}]
 
 
 def risk_metrics(bench: pd.Series, fund: pd.Series | None = None,
@@ -506,13 +508,15 @@ def risk_metrics(bench: pd.Series, fund: pd.Series | None = None,
     annualized standard deviation of daily log returns; the tracking error
     that of the fund's return minus the index's, on the dates BOTH quote;
     the information ratio the annualized mean of that difference over the
-    tracking error. The year is counted in the observations the window
-    actually has (returns per calendar year), not an assumed 252. Any
-    figure with fewer than `min_observations` returns is None.
+    tracking error; the beta the slope of the fund's daily returns on the
+    index's (their covariance over the index's variance), on those same
+    dates. The year is counted in the observations the window actually
+    has (returns per calendar year), not an assumed 252. Any figure with
+    fewer than `min_observations` returns is None.
     """
     out = {"volatility": None, "fund_volatility": None, "tracking_error": None,
-           "information_ratio": None, "active_return": None, "observations": 0,
-           "from": None, "to": None}
+           "information_ratio": None, "active_return": None, "beta": None,
+           "observations": 0, "from": None, "to": None}
 
     def returns(levels: pd.Series) -> tuple[pd.Series, float]:
         levels = levels.dropna().sort_index()
@@ -546,6 +550,8 @@ def risk_metrics(bench: pd.Series, fund: pd.Series | None = None,
     out["tracking_error"] = te
     out["active_return"] = float(active.mean() * per_year)
     out["information_ratio"] = out["active_return"] / te if te > 0 else None
+    var_b = float(r_cb.var(ddof=1))
+    out["beta"] = float(r_cf.cov(r_cb) / var_b) if var_b > 0 else None
     return out
 
 
@@ -571,12 +577,13 @@ def risk(procode: str, date_from=None, date_to=None) -> dict | None:
     return {"procode": procode, "fund": label, **risk_metrics(own, fund_levels)}
 
 
-# ---- The Panel: rolling tracking error of every AFP against the index --------
+# ---- The Panel: rolling tracking error and beta of every AFP against the index
 # One line per AFP's fund of the type the index is assigned to: at each
 # date, the tracking error of the last `window` daily returns, annualized
 # the way risk_metrics() does (by the calendar days those returns span),
 # so the last point of a line is the figure risk_metrics() gives for the
-# same dates.
+# same dates. The rolling beta is the same read with another measure: the
+# slope of the fund's daily returns on the index's over each window.
 
 ROLLING_WINDOW_DEFAULT = 60
 ROLLING_WINDOW_MIN, ROLLING_WINDOW_MAX = 5, 2520
@@ -607,6 +614,25 @@ def rolling_tracking_error(bench: pd.Series, fund: pd.Series, window: int) -> pd
     return pd.Series(out, dtype=float)
 
 
+def rolling_beta_series(bench: pd.Series, fund: pd.Series, window: int) -> pd.Series:
+    """
+    Beta of the fund to the index over a moving window of `window` daily
+    log returns, on the dates BOTH series quote: covariance of the two
+    over the variance of the index's; indexed by the date each window
+    ends on. A window in which the index did not move has no figure.
+    Empty while there are fewer returns than the window. PURE: two level
+    series indexed by date.
+    """
+    both = pd.concat([bench.rename("b"), fund.rename("f")], axis=1, join="inner").dropna()
+    both = both[(both["b"] > 0) & (both["f"] > 0)].sort_index()
+    if len(both) <= window:
+        return pd.Series(dtype=float)
+    r = np.log(both).diff().iloc[1:]
+    var = r["b"].rolling(window).var(ddof=1)
+    beta = (r["f"].rolling(window).cov(r["b"]) / var.where(var > 0)).dropna()
+    return pd.Series(beta.to_numpy(dtype=float), index=list(beta.index))
+
+
 def rolling_te(procode: str, window: int = ROLLING_WINDOW_DEFAULT,
                date_from=None, date_to=None) -> dict | None:
     """
@@ -615,6 +641,18 @@ def rolling_te(procode: str, window: int = ROLLING_WINDOW_DEFAULT,
     for the first date to have its whole window. None when the benchmark
     does not exist; no series when it is not assigned to a fund.
     """
+    return _rolling_by_afp(procode, window, date_from, date_to, rolling_tracking_error)
+
+
+def rolling_beta(procode: str, window: int = ROLLING_WINDOW_DEFAULT,
+                 date_from=None, date_to=None) -> dict | None:
+    """The rolling beta of every AFP's fund to one benchmark; as rolling_te()."""
+    return _rolling_by_afp(procode, window, date_from, date_to, rolling_beta_series)
+
+
+def _rolling_by_afp(procode: str, window: int, date_from, date_to, measure) -> dict | None:
+    """One line per AFP's fund of the benchmark's type: `measure`(index
+    levels, fund levels, window) over the dates asked for."""
     with get_connection() as conn:
         bench = definitions.benchmark_by_procode(conn, procode)
     if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:
@@ -637,7 +675,7 @@ def rolling_te(procode: str, window: int = ROLLING_WINDOW_DEFAULT,
         mine = prices[prices["series_id"] == s["series_id"]].sort_values("date")
         if mine.empty:
             continue
-        line = rolling_tracking_error(
+        line = measure(
             own, pd.Series(mine["price"].astype(float).to_numpy(), index=list(mine["date"])), window)
         points = [[str(d), v] for d, v in line.items() if start is None or d >= start]
         out["series"].append({"afp": s["afp"], "house": s["afp"] == out["house"], "points": points})

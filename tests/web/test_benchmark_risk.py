@@ -1,8 +1,8 @@
 # tests/web/test_benchmark_risk.py
 # ---------------------------------------------------------------
 # The risk figures of the Benchmarks panel: realized volatility of the
-# index, and the house fund's tracking error and information ratio
-# against it, from two level series. No database needed.
+# index, and the house fund's tracking error, information ratio and
+# beta against it, from two level series. No database needed.
 # ---------------------------------------------------------------
 
 import datetime as dt
@@ -48,6 +48,19 @@ def test_information_ratio_is_active_return_over_tracking_error():
     assert out["fund_volatility"] == pytest.approx(np.std(r_b + active, ddof=1) * np.sqrt(per_year))
 
 
+def test_beta_is_the_slope_of_the_funds_returns_on_the_indexs():
+    rng = np.random.default_rng(13)
+    r_b = rng.normal(0.0, 0.01, 250)
+    noise = rng.normal(0.0, 0.002, 250)
+    out = risk_metrics(_levels(r_b), _levels(0.8 * r_b + noise))
+    assert out["beta"] == pytest.approx(np.cov(0.8 * r_b + noise, r_b, ddof=1)[0, 1] / np.var(r_b, ddof=1))
+    # A fund that moves 1.3 times the index, and nothing else: beta 1.3.
+    assert risk_metrics(_levels(r_b), _levels(1.3 * r_b))["beta"] == pytest.approx(1.3)
+    # An index that does not move has no beta; nor does an index alone.
+    assert risk_metrics(_levels(np.zeros(250)), _levels(r_b))["beta"] is None
+    assert risk_metrics(_levels(r_b))["beta"] is None
+
+
 def test_only_the_dates_both_series_quote_count():
     r = np.tile([0.01, -0.01], 50)
     bench, fund = _levels(r), _levels(r)
@@ -82,8 +95,8 @@ def test_the_windows_table_carries_tracking_error_in_every_multi_day_window(monk
            "month": days[-11], "month1": days[-31], "month2": days[-32],
            "m3": t - dt.timedelta(days=91), "fy": t - dt.timedelta(days=5), "m12": None}
     keys = ["d0", "d5", "mtd", "m1", "m2", "m3", "ytd", "fy", "m12"]
-    te, ir = svc._risk_rows("X", [{"series_id": 1}], ref, keys)
-    assert te["kind"] == "te" and ir["kind"] == "ir"
+    te, ir, beta = svc._risk_rows("X", [{"series_id": 1}], ref, keys)
+    assert te["kind"] == "te" and ir["kind"] == "ir" and beta["kind"] == "beta"
     # YTD reads its base from the year's last close.
     assert te["values"]["ytd"] > 0 and te["values"]["m3"] > 0
     assert ir["values"]["ytd"] is not None
@@ -99,9 +112,21 @@ def test_the_windows_table_carries_tracking_error_in_every_multi_day_window(monk
     # A closed month runs between its own two closes, not to the control date.
     assert te["values"]["m1"] == pytest.approx(expected(days[-31], days[-11]))
     assert ir["values"]["d5"] is not None
+
+    # Beta: the same windows, the same returns.
+    def slope(a, b):
+        f = np.log(fund[(fund.index >= a) & (fund.index <= b)]).diff().iloc[1:]
+        x = np.log(bench[(bench.index >= a) & (bench.index <= b)]).diff().iloc[1:]
+        return float(f.cov(x) / x.var(ddof=1))
+
+    assert beta["values"]["d5"] == pytest.approx(slope(days[-6], t))
+    assert beta["values"]["m1"] == pytest.approx(slope(days[-31], days[-11]))
+    assert beta["values"]["ytd"] == pytest.approx(slope(dt.date(2025, 12, 31), t))
     # One return (m2 here), a single-day column or a missing base: no figure.
     assert te["values"]["m2"] is None and te["values"]["d0"] is None
     assert te["values"]["m12"] is None
+    assert beta["values"]["m2"] is None and beta["values"]["d0"] is None
+    assert beta["values"]["m12"] is None
 
 
 def test_a_window_one_series_does_not_cover_gets_no_figure(monkeypatch):
@@ -120,11 +145,13 @@ def test_a_window_one_series_does_not_cover_gets_no_figure(monkeypatch):
     t = min(bench.index[-1], fund.index[-1])
     ref = {"t": t, "m3": t - dt.timedelta(days=91), "year": dt.date(2025, 12, 31),
            "m12": t - dt.timedelta(days=365), "a3": t - dt.timedelta(days=1096)}
-    te, ir = svc._risk_rows("X", [{"series_id": 1}], ref, ["m3", "ytd", "m12", "a3"])
+    te, ir, beta = svc._risk_rows("X", [{"series_id": 1}], ref, ["m3", "ytd", "m12", "a3"])
     assert te["values"]["m3"] > 0 and ir["values"]["m3"] is not None
+    assert beta["values"]["m3"] is not None
     # The index has no level by these bases (the fund lacks the 3Y one too).
     for k in ("ytd", "m12", "a3"):
         assert te["values"][k] is None and ir["values"][k] is None
+        assert beta["values"][k] is None
 
 
 def test_the_rolling_tracking_error_ends_on_the_figure_of_its_last_window():
@@ -154,6 +181,38 @@ def test_the_rolling_tracking_error_needs_a_whole_window_on_common_dates():
     assert rolling_tracking_error(bench, _levels(r), 41).empty
     # The fund quotes every other day: 20 common returns only.
     assert rolling_tracking_error(bench, _levels(r).iloc[::2], 30).empty
+
+
+def test_the_rolling_beta_ends_on_the_figure_of_its_last_window():
+    from web.api.services.benchmarks import rolling_beta_series
+
+    rng = np.random.default_rng(17)
+    r_b = rng.normal(0.0, 0.01, 120)
+    bench = _levels(r_b)
+    fund = _levels(0.9 * r_b + rng.normal(0.0, 0.003, 120))
+    line = rolling_beta_series(bench, fund, 30)
+    days = list(bench.index)
+    # The same dates as the rolling tracking error: one per window end.
+    assert len(line) == 91 and line.index[0] == days[30] and line.index[-1] == days[-1]
+    last = risk_metrics(bench[bench.index >= days[-31]], fund[fund.index >= days[-31]])
+    assert line.iloc[-1] == pytest.approx(last["beta"])
+    mid = risk_metrics(bench[(bench.index >= days[20]) & (bench.index <= days[50])],
+                       fund[(fund.index >= days[20]) & (fund.index <= days[50])])
+    assert line[days[50]] == pytest.approx(mid["beta"])
+    # A fund that is the index scaled has that beta on every date.
+    assert rolling_beta_series(bench, _levels(1.5 * r_b), 30).to_numpy() == pytest.approx(1.5)
+
+
+def test_the_rolling_beta_needs_a_whole_window_and_an_index_that_moves():
+    from web.api.services.benchmarks import rolling_beta_series
+
+    r = np.tile([0.01, -0.01], 20)
+    bench = _levels(r)
+    assert rolling_beta_series(bench, _levels(r), 40).empty is False
+    assert rolling_beta_series(bench, _levels(r), 41).empty
+    assert rolling_beta_series(bench, _levels(r).iloc[::2], 30).empty
+    # A flat index: no variance to divide by, no figure.
+    assert rolling_beta_series(_levels(np.zeros(40)), _levels(r), 20).empty
 
 
 def test_the_rolling_alpha_is_the_difference_of_the_two_window_returns():

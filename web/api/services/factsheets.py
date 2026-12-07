@@ -439,7 +439,7 @@ def spp_rank(ctx: Context, params: dict) -> dict:
 
 @block("bench.windows", "Benchmarks", "table", "Benchmark performance windows",
        "The benchmark, the house fund and the fund's excess over the standard windows, "
-       "with the tracking error and information ratio of each window.", params=[P_BENCH])
+       "with the tracking error, information ratio and beta of each window.", params=[P_BENCH])
 def bench_windows(ctx: Context, params: dict) -> dict:
     b = ctx.benchmark(params)
     w = benchmarks.windows(b["procode"], ctx.day)
@@ -453,6 +453,8 @@ def bench_windows(ctx: Context, params: dict) -> dict:
             return fmt_pct(v), None
         if r["kind"] == "ir":
             return fmt_ratio(v), tone(v, 1, 2)
+        if r["kind"] == "beta":
+            return ("-" if v is None else f"{v:,.2f}"), None
         digits = 0 if r["kind"] == "excess" else 1
         return (fmt_return(v, c[2], digits),
                 tone(v, 100 if c[2] == "pct" else 10000, 2 if c[2] == "pct" else digits))
@@ -466,8 +468,9 @@ def bench_windows(ctx: Context, params: dict) -> dict:
             "columns": [{"label": "", "align": "left"}] + [{"label": c[1]} for c in cols],
             "rows": rows,
             "note": "Up to 6M in basis points; from YTD on in percent. Tracking error is annualized, "
-                    "in percent in every column, from the daily returns inside each window; a window "
-                    "is empty when the fund or the index has no data by its base date."}
+                    "in percent in every column, from the daily returns inside each window; beta is "
+                    "the slope of the fund's daily returns on the index's. A window is empty when "
+                    "the fund or the index has no data by its base date."}
 
 
 @block("bench.level_chart", "Benchmarks", "chart", "Benchmark vs fund",

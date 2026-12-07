@@ -138,6 +138,11 @@
   display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px;
   vertical-align: baseline;
 }
+/* Benchmarks panel: where the last alpha stands, one row per reference. */
+.bm-alpha-stats { margin-top: 10px; }
+.bm-alpha-stats table { width: 100%; }
+.bm-alpha-stats th, .bm-alpha-stats td { padding: 6px 8px; white-space: nowrap; }
+.bm-alpha-stats th.bm-name, .bm-alpha-stats td.bm-name { text-align: left; }
 .bm-windows table { table-layout: fixed; width: 100%; min-width: 1240px; }
 .bm-windows col.bm-col-name { width: 170px; }
 .bm-windows th, .bm-windows td { padding: 8px 6px; }

@@ -188,6 +188,20 @@ def get_rolling_te(procode: str,
     return result
 
 
+@router.get("/{procode}/rolling-beta")
+def get_rolling_beta(procode: str,
+                     window: int = Query(svc.ROLLING_WINDOW_DEFAULT, ge=svc.ROLLING_WINDOW_MIN,
+                                         le=svc.ROLLING_WINDOW_MAX,
+                                         description="daily returns in each window"),
+                     date_from: str | None = Query(None, alias="from"),
+                     date_to: str | None = Query(None, alias="to")) -> dict:
+    """Rolling beta of every AFP's fund to the index."""
+    result = svc.rolling_beta(procode, window, iso_date(date_from), iso_date(date_to))
+    if result is None:
+        raise _not_found(procode)
+    return result
+
+
 @router.get("/{procode}/rolling-alpha")
 def get_rolling_alpha(procode: str,
                       window: int = Query(svc.ROLLING_WINDOW_DEFAULT, ge=svc.ROLLING_WINDOW_MIN,

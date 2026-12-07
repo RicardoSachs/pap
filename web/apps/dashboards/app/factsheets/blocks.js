@@ -14,6 +14,7 @@
 import dynamic from 'next/dynamic';
 import { benchmarkInk, colorOf, GRAY_HEX } from '../../lib/spp';
 import { endLabels, labelValue } from '../../lib/endLabels';
+import { sharedBins } from '../../lib/histogram';
 import { chartTheme } from '../../lib/theme';
 
 const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
@@ -52,9 +53,11 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
   let extra = 0;
   const colorFor = (tr) => {
     // A benchmark in black (the text color on the dark theme); an AFP in its
-    // own color; the house's own series (its alpha) in the house's.
+    // own color; the house's own series (its alpha) in the house's. A series
+    // measured against a reference (an alpha against an AFP) says whose
+    // color it takes in `color_of`.
     if (tr.benchmark) return benchmarkInk(paper);
-    const c = colorOf(cfg, afpName(tr.name), true);
+    const c = colorOf(cfg, afpName(tr.color_of || tr.name), true);
     if (c !== GRAY_HEX) return c;
     if (tr.house) {
       const own = colorOf(cfg, cfg?.house, true);
@@ -63,10 +66,16 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
     return (paper ? PAPER_EXTRA : SCREEN_EXTRA)[extra++ % 3];
   };
   const width = paper ? 2.4 : 1.7;
+  // Histograms of one chart lie over each other: the same bins for all, and
+  // each in the color of what it is measured against, seen through.
+  const referenced = (r) => r.benchmark || r.color_of;
+  const bins = sharedBins((block.traces || []).filter((tr) => tr.type === 'histogram').map((tr) => tr.x));
   const data = (block.traces || []).map((tr) => (tr.type === 'histogram' ? {
-    x: tr.x, type: 'histogram', nbinsx: 30, name: tr.name,
-    marker: { color: paper ? '#b8c0ca' : 'rgba(128, 138, 152, 0.45)' },
-    hovertemplate: `%{x}${block.x_suffix || ''}  ·  %{y}<extra></extra>`,
+    x: tr.x, type: 'histogram', ...bins, name: tr.name,
+    ...(referenced(tr)
+      ? { marker: { color: colorFor(tr) }, opacity: paper ? 0.55 : 0.5 }
+      : { marker: { color: paper ? '#b8c0ca' : 'rgba(128, 138, 152, 0.45)' } }),
+    hovertemplate: `${tr.name}  ·  %{x}${block.x_suffix || ''}  ·  %{y}<extra></extra>`,
   } : {
     x: tr.x, y: tr.y, type: 'scatter', mode: 'lines', name: tr.name, short: tr.short,
     line: { color: colorFor(tr), width: tr.house ? width * 1.5 : width, dash: tr.dash || 'solid' },
@@ -75,24 +84,28 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
 
   const size = paper ? 20 : 10;
   const rules = block.rules || [];
+  // Where the last figure stands: in its reference's color when it names
+  // one, else in the house's.
+  const nowColor = (r) => (referenced(r) ? colorFor(r) : (paper ? PAPER_HOUSE : SCREEN_EXTRA[0]));
   const shapes = rules.map((r) => {
     const line = r.now
-      ? { color: paper ? PAPER_HOUSE : SCREEN_EXTRA[0], width: paper ? 3.5 : 2.4 }
+      ? { color: nowColor(r), width: paper ? 3.5 : 2.4 }
       : { color: t.muted, width: r.strong ? (paper ? 2 : 1.4) : (paper ? 1.5 : 1), dash: r.strong ? 'solid' : 'dot' };
     return r.axis === 'x'
       ? { type: 'line', yref: 'paper', y0: 0, y1: 1, xref: 'x', x0: r.at, x1: r.at, line }
       : { type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: r.at, y1: r.at, line };
   });
   const annotations = rules.map((r) => {
-    const font = { size: r.now ? size + 1 : size, color: r.now ? (paper ? PAPER_HOUSE : SCREEN_EXTRA[0]) : t.muted };
+    const font = { size: r.now ? size + 1 : size, color: r.now ? nowColor(r) : t.muted };
     if (r.axis !== 'x') {
       // On the left, over its rule: the right margin belongs to the labels
       // at the end of the lines.
       return { xref: 'paper', x: 0, xanchor: 'left', xshift: 4, yref: 'y', y: r.at, yanchor: 'bottom',
         text: r.label, showarrow: false, font };
     }
+    // Several last figures are written one under the other (`row`).
     return r.now
-      ? { yref: 'paper', y: 0.9, xref: 'x', x: r.at, xanchor: 'left', xshift: 4, text: r.label, showarrow: false, font }
+      ? { yref: 'paper', y: 0.9 - (r.row || 0) * 0.09, xref: 'x', x: r.at, xanchor: 'left', xshift: 4, text: r.label, showarrow: false, font }
       : { yref: 'paper', y: 1, yanchor: 'bottom', xref: 'x', x: r.at, text: r.label, showarrow: false, font };
   });
 
@@ -100,11 +113,16 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
   const layout = {
     hovermode: histogram ? 'closest' : 'x unified',
     showlegend: data.length > 1,
-    bargap: 0.04,
+    bargap: 0.04, barmode: 'overlay',
     shapes, annotations,
     xaxis: { title: block.x_title, ticksuffix: block.x_suffix || '', hoverformat: histogram ? undefined : '%d %b %Y' },
     yaxis: { title: block.y_title, ticksuffix: block.y_suffix || '', zeroline: !!block.zero },
   };
+  // Several histograms are told apart by a legend. On screen it goes over
+  // the plot: under it, it ran into the axis title. (The PDF places its own.)
+  if (histogram && data.length > 1 && !paper) {
+    layout.legend = { orientation: 'h', x: 0, y: 1, yanchor: 'bottom', font: { color: t.muted, size: 10 } };
+  }
 
   // ---- Labels at the end of the lines ---------------------------------------
   // The name and the last value of every series, also when the chart has a

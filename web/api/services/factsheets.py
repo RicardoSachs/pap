@@ -235,6 +235,8 @@ P_PERIOD = {"key": "period", "label": "Period", "type": "period", "default": "YT
 P_BENCH = {"key": "benchmark", "label": "Benchmark", "type": "benchmark", "default": ""}
 P_WINDOW = {"key": "window", "label": "Window (days)", "type": "window",
             "default": benchmarks.ROLLING_WINDOW_DEFAULT}
+# One reference or several, as one plain value: their keys ('benchmark',
+# AFP names) joined by commas.
 P_AGAINST = {"key": "against", "label": "Against", "type": "against",
              "default": benchmarks.AGAINST_BENCHMARK}
 P_TEXT = {"key": "text", "label": "Text", "type": "text", "default": ""}
@@ -559,18 +561,68 @@ def bench_rolling_te(ctx: Context, params: dict) -> dict:
             "subtitle": f"Fund {data['fund']} vs {b['display_name']} · {window}-day window · {period}"}
 
 
-def _alpha(ctx: Context, params: dict) -> tuple[dict, int, str]:
+@block("bench.rolling_beta", "Benchmarks", "chart", "Rolling beta",
+       "The beta of every AFP's fund to the benchmark over a moving window of daily "
+       "returns: 1 moves with the benchmark, under 1 moves less.",
+       params=[P_BENCH, P_WINDOW, P_PERIOD])
+def bench_rolling_beta(ctx: Context, params: dict) -> dict:
     b = ctx.benchmark(params)
     start, end, period = ctx.span(params)
     window = _window(params)
-    against = params.get("against") or benchmarks.AGAINST_BENCHMARK
-    try:
-        data = benchmarks.rolling_alpha(b["procode"], window, against, start, end)
-    except ValueError as exc:
-        raise BlockError(str(exc)) from None
-    if not data["points"]:
+    data = benchmarks.rolling_beta(b["procode"], window, start, end)
+    traces = [_line(s["afp"], s["points"], s["house"], short=short_afp(s["afp"]))
+              for s in data["series"] if s["points"]]
+    if not traces:
         raise BlockError(f"Not enough common history for a window of {window} days in {period}.")
-    return data, window, period
+    return {"kind": "chart", "traces": traces, "y_title": "Beta to the benchmark",
+            "rules": [{"axis": "y", "at": 1.0, "label": "beta 1", "strong": False}],
+            "subtitle": f"Fund {data['fund']} vs {b['display_name']} · {window}-day window · {period}",
+            "note": "The slope of each fund's daily returns on the benchmark's, on the dates both quote."}
+
+
+def against_keys(params: dict) -> list[str]:
+    """The references an alpha block is measured against, in the order
+    given and without repeats; the benchmark when none is. PURE."""
+    raw = str(params.get("against") or benchmarks.AGAINST_BENCHMARK)
+    keys = list(dict.fromkeys(k.strip() for k in raw.split(",") if k.strip()))
+    return keys or [benchmarks.AGAINST_BENCHMARK]
+
+
+def _alphas(ctx: Context, params: dict) -> tuple[list[dict], int, str, str]:
+    """The rolling alpha against each reference asked for: (the answers
+    that have points, window, period, a note naming the references left
+    out for lack of common history)."""
+    b = ctx.benchmark(params)
+    start, end, period = ctx.span(params)
+    window = _window(params)
+    found, lacking = [], []
+    for key in against_keys(params):
+        try:
+            data = benchmarks.rolling_alpha(b["procode"], window, key, start, end)
+        except ValueError as exc:
+            raise BlockError(str(exc)) from None
+        if data["points"]:
+            found.append(data)
+        else:
+            lacking.append(data.get("reference") or key)
+    if not found:
+        raise BlockError(f"Not enough common history for a window of {window} days in {period}.")
+    left_out = (f" Left out, without enough common history: {', '.join(lacking)}."
+                if lacking else "")
+    return found, window, period, left_out
+
+
+def _reference(data: dict) -> dict:
+    """What tells the drawing whose color a reference takes: the index's
+    black, or an AFP's own."""
+    if data["against"] == benchmarks.AGAINST_BENCHMARK:
+        return {"benchmark": True}
+    return {"color_of": data["against"]}
+
+
+def _reference_short(data: dict) -> str:
+    return (short_benchmark(data["fund"]) if data["against"] == benchmarks.AGAINST_BENCHMARK
+            else short_afp(data["against"]))
 
 
 def _sigma_rules(stats: dict, axis: str) -> list[dict]:
@@ -583,56 +635,78 @@ def _sigma_rules(stats: dict, axis: str) -> list[dict]:
 
 
 @block("bench.rolling_alpha", "Benchmarks", "chart", "Rolling alpha",
-       "The house fund's return over a moving window minus that of the benchmark or of "
-       "another AFP, with its mean and standard deviations.",
+       "The house fund's return over a moving window minus that of the benchmark and of "
+       "any other AFP picked, one line each; against a single one, with its mean and "
+       "standard deviations.",
        params=[P_BENCH, P_AGAINST, P_WINDOW, P_PERIOD])
 def bench_rolling_alpha(ctx: Context, params: dict) -> dict:
-    data, window, period = _alpha(ctx, params)
-    against = (short_benchmark(data["fund"]) if data["against"] == benchmarks.AGAINST_BENCHMARK
-               else short_afp(data["against"]))
+    found, window, period, left_out = _alphas(ctx, params)
+    several = len(found) > 1
+    house = found[0]["house"]
     return {"kind": "chart",
-            "traces": [_line(f"Alpha vs {data['reference']}",
-                             [[d, v * 100] for d, v in data["points"]], True,
-                             short=f"{short_afp(data['house'])} vs {against}")],
-            "rules": _sigma_rules(data["stats"], "y"), "zero": True,
+            "traces": [_line(f"Alpha vs {d['reference']}",
+                             [[day, v * 100] for day, v in d["points"]], not several,
+                             short=(f"vs {_reference_short(d)}" if several
+                                    else f"{short_afp(house)} vs {_reference_short(d)}"),
+                             **_reference(d)) for d in found],
+            # The mean and its standard deviations are one reference's: with
+            # several lines they would not say whose.
+            "rules": [] if several else _sigma_rules(found[0]["stats"], "y"), "zero": True,
             "y_title": f"Alpha over {window} days", "y_suffix": "%",
-            "subtitle": f"{data['house']} F{data['fund']} vs {data['reference']} · "
+            "subtitle": f"{house} F{found[0]['fund']} vs {', '.join(d['reference'] for d in found)} · "
                         f"{window}-day window · {period}",
-            "note": "Not annualized: what was won or lost in each window."}
+            "note": "Not annualized: what was won or lost in each window." + left_out}
 
 
 @block("bench.alpha_distribution", "Benchmarks", "chart", "Alpha distribution",
        "How the rolling alpha has been distributed over the period, and where the last "
-       "figure stands in standard deviations.",
+       "figure stands in standard deviations; against several references, their "
+       "distributions laid over each other.",
        params=[P_BENCH, P_AGAINST, P_WINDOW, P_PERIOD])
 def bench_alpha_distribution(ctx: Context, params: dict) -> dict:
-    data, window, period = _alpha(ctx, params)
-    s = data["stats"]
-    rules = _sigma_rules(s, "x") + [{"axis": "x", "at": s["last"] * 100, "now": True,
-                                     "label": f"now {fmt_sigma(s['z'])}" if s["z"] is not None else "now"}]
-    return {"kind": "chart",
-            "traces": [{"name": "Dates", "type": "histogram", "house": False,
-                        "x": [v * 100 for _, v in data["points"]], "y": []}],
-            "rules": rules, "x_title": f"Alpha over {window} days", "x_suffix": "%",
-            "y_title": "Dates",
-            "subtitle": f"{data['house']} F{data['fund']} vs {data['reference']} · {period} · "
-                        f"{s['count']} dates"}
+    found, window, period, left_out = _alphas(ctx, params)
+    several = len(found) > 1
+    rules = [] if several else _sigma_rules(found[0]["stats"], "x")
+    for row, d in enumerate(found):
+        s = d["stats"]
+        where = "now" if s["z"] is None else f"now {fmt_sigma(s['z'])}"
+        # `row` stacks the labels, so two last values close together do not
+        # write over each other.
+        rules.append({"axis": "x", "at": s["last"] * 100, "now": True, "row": row,
+                      "label": f"{_reference_short(d)} {where}" if several else where,
+                      **_reference(d)})
+    out = {"kind": "chart",
+           "traces": [{"name": f"vs {d['reference']}", "type": "histogram", "house": False,
+                       "x": [v * 100 for _, v in d["points"]], "y": [], **_reference(d)}
+                      for d in found],
+           "rules": rules, "x_title": f"Alpha over {window} days", "x_suffix": "%",
+           "y_title": "Dates",
+           "subtitle": f"{found[0]['house']} F{found[0]['fund']} vs "
+                       f"{', '.join(d['reference'] for d in found)} · {period}"
+                       + ("" if several else f" · {found[0]['stats']['count']} dates")}
+    if left_out:
+        out["note"] = left_out.strip()
+    return out
 
 
 @block("bench.alpha_insight", "Benchmarks", "text", "Alpha insight",
-       "One sentence: the current rolling alpha, how many standard deviations from its "
-       "mean it stands and the share of dates at or below it.",
+       "One sentence per reference: the current rolling alpha, how many standard "
+       "deviations from its mean it stands and the share of dates at or below it.",
        params=[P_BENCH, P_AGAINST, P_WINDOW, P_PERIOD])
 def bench_alpha_insight(ctx: Context, params: dict) -> dict:
-    data, window, period = _alpha(ctx, params)
-    s = data["stats"]
-    where = "" if s["z"] is None else f", {fmt_sigma(s['z'])} from its mean"
-    spread = "" if s["std"] is None else f", standard deviation {fmt_pct(s['std'])}"
-    return {"kind": "text", "text": (
-        f"At {fmt_date(data['points'][-1][0])} the {window}-day alpha of {data['house']} "
-        f"F{data['fund']} against {data['reference']} is {fmt_pct(s['last'], signed=True)}{where} "
-        f"(mean {fmt_pct(s['mean'], signed=True)}{spread}): {fmt_pct(s['percentile'])} of the "
-        f"{s['count']} dates of {period} were at or below it.")}
+    found, window, period, left_out = _alphas(ctx, params)
+
+    def sentence(data: dict) -> str:
+        s = data["stats"]
+        where = "" if s["z"] is None else f", {fmt_sigma(s['z'])} from its mean"
+        spread = "" if s["std"] is None else f", standard deviation {fmt_pct(s['std'])}"
+        return (
+            f"At {fmt_date(data['points'][-1][0])} the {window}-day alpha of {data['house']} "
+            f"F{data['fund']} against {data['reference']} is {fmt_pct(s['last'], signed=True)}{where} "
+            f"(mean {fmt_pct(s['mean'], signed=True)}{spread}): {fmt_pct(s['percentile'])} of the "
+            f"{s['count']} dates of {period} were at or below it.")
+
+    return {"kind": "text", "text": " ".join(sentence(d) for d in found) + left_out}
 
 
 # ---- Text --------------------------------------------------------------------

@@ -54,11 +54,17 @@ function ParamInput({ spec, value, onChange, periods, benchmarks, rivals }) {
       </select>
     );
   } else if (spec.type === 'against') {
+    // One reference or several, kept as one plain value: the keys joined by
+    // commas, in the order of the buttons. One always stays picked.
+    const order = ['benchmark', ...rivals];
+    const picked = String(shown || 'benchmark').split(',').map((k) => k.trim()).filter(Boolean);
+    const toggle = (key) => {
+      const next = picked.includes(key) ? picked.filter((k) => k !== key) : [...picked, key];
+      if (next.length) onChange(order.filter((k) => next.includes(k)).join(','));
+    };
     input = (
-      <select id={id} className="select" value={shown} onChange={(e) => onChange(e.target.value)}>
-        <option value="benchmark">The benchmark</option>
-        {rivals.map((a) => <option key={a} value={a}>{a}</option>)}
-      </select>
+      <SppSeg multi items={order.map((k) => [k === 'benchmark' ? 'The benchmark' : k, k])}
+        value={picked} onChange={toggle} />
     );
   } else if (spec.type === 'text') {
     input = (

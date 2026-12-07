@@ -211,6 +211,105 @@ def test_an_unexpected_failure_in_one_block_is_contained(no_database, monkeypatc
     assert out["blocks"][1]["kind"] == "table"
 
 
+def test_the_references_of_an_alpha_block_come_as_one_plain_value():
+    assert fs.against_keys({}) == ["benchmark"]
+    assert fs.against_keys({"against": "INTEGRA"}) == ["INTEGRA"]
+    assert fs.against_keys({"against": "benchmark, HABITAT,,benchmark "}) == ["benchmark", "HABITAT"]
+    assert fs.against_keys({"against": " , "}) == ["benchmark"]
+    # Several references are still a plain value for the template.
+    t = fs.validate_template({"name": "A", "blocks": [
+        {"key": "bench.alpha_distribution", "params": {"against": "benchmark,HABITAT"}}]})
+    assert t["blocks"][0]["params"] == {"against": "benchmark,HABITAT"}
+
+
+@pytest.fixture
+def one_benchmark(no_database, monkeypatch):
+    """A benchmark assigned to Fund 2, and a rolling alpha per reference:
+    PRIMA has no common history with the house."""
+    monkeypatch.setattr(fs.spp, "windows", lambda day, metric: {
+        **WINDOWS, "dates": {"year": "2025-12-31"}})
+    monkeypatch.setattr(fs.benchmarks, "list_benchmarks", lambda: [
+        {"procode": "IDX", "display_name": "Index", "fund": 2, "points": 300}])
+    asked = []
+
+    def rolling_alpha(procode, window, against, start, end):
+        asked.append(against)
+        if against not in ("benchmark", "HABITAT", "PRIMA"):
+            raise ValueError(f"'{against}' is neither the benchmark nor an AFP with a Fund 2.")
+        shift = {"benchmark": 0.0, "HABITAT": 0.01, "PRIMA": 0.0}[against]
+        points = [] if against == "PRIMA" else [["2026-11-25", 0.01 + shift], ["2026-11-26", 0.02 + shift]]
+        return {"fund": 2, "house": "HOUSE", "against": against, "points": points,
+                "reference": "Index" if against == "benchmark" else f"{against} F2",
+                "stats": {"count": len(points), "mean": 0.015 + shift, "std": 0.007,
+                          "last": 0.02 + shift, "z": 0.71, "percentile": 1.0}}
+
+    monkeypatch.setattr(fs.benchmarks, "rolling_alpha", rolling_alpha)
+    return asked
+
+
+def test_an_alpha_against_one_reference_carries_its_mean_and_deviations(one_benchmark):
+    line, hist = fs.render({"fund": 2, "blocks": [
+        {"key": "bench.rolling_alpha"}, {"key": "bench.alpha_distribution"}]})["blocks"]
+    assert one_benchmark == ["benchmark", "benchmark"]
+    assert [t["name"] for t in line["traces"]] == ["Alpha vs Index"]
+    assert line["traces"][0]["benchmark"] is True and line["traces"][0]["house"] is True
+    assert line["traces"][0]["short"] == "HOU vs BMK2" and line["traces"][0]["y"] == [1.0, 2.0]
+    assert [r["label"] for r in line["rules"]] == ["-2σ", "-1σ", "mean", "+1σ", "+2σ"]
+    assert [r["label"] for r in hist["rules"]][-1] == "now +0.71σ"
+    assert hist["rules"][-1]["now"] and hist["rules"][-1]["benchmark"] is True
+    assert hist["subtitle"].endswith("2 dates")
+
+
+def test_an_alpha_against_several_references_draws_one_of_each(one_benchmark):
+    params = {"against": "benchmark,HABITAT,PRIMA"}
+    line, hist, text = fs.render({"fund": 2, "blocks": [
+        {"key": "bench.rolling_alpha", "params": params},
+        {"key": "bench.alpha_distribution", "params": params},
+        {"key": "bench.alpha_insight", "params": params}]})["blocks"]
+
+    # One line per reference with points, each in its reference's color.
+    assert [t["name"] for t in line["traces"]] == ["Alpha vs Index", "Alpha vs HABITAT F2"]
+    assert [t["short"] for t in line["traces"]] == ["vs BMK2", "vs HAB"]
+    assert line["traces"][0]["benchmark"] is True and line["traces"][1]["color_of"] == "HABITAT"
+    assert not any(t["house"] for t in line["traces"]) and line["rules"] == []
+    assert line["subtitle"].startswith("HOUSE F2 vs Index, HABITAT F2")
+    # The reference without common history is named, not drawn.
+    assert "PRIMA F2" in line["note"]
+
+    # One histogram per reference, and where each last figure stands.
+    assert [t["type"] for t in hist["traces"]] == ["histogram", "histogram"]
+    assert hist["traces"][1]["color_of"] == "HABITAT" and hist["traces"][1]["x"] == [2.0, 3.0]
+    assert [(r["label"], r["row"]) for r in hist["rules"]] == [
+        ("BMK2 now +0.71σ", 0), ("HAB now +0.71σ", 1)]
+    assert all(r["now"] for r in hist["rules"]) and hist["rules"][1]["color_of"] == "HABITAT"
+
+    assert text["text"].count("At 26/11/2026") == 2 and "against HABITAT F2 is +3.00%" in text["text"]
+
+
+def test_an_alpha_block_names_a_reference_that_does_not_exist(one_benchmark):
+    out = fs.render({"fund": 2, "blocks": [
+        {"key": "bench.rolling_alpha", "params": {"against": "benchmark,NOBODY"}},
+        {"key": "bench.rolling_alpha", "params": {"against": "PRIMA"}}]})["blocks"]
+    assert out[0]["kind"] == "error" and "NOBODY" in out[0]["error"]
+    assert out[1]["kind"] == "error" and "Not enough common history" in out[1]["error"]
+
+
+def test_the_rolling_beta_block_draws_every_afp_against_the_rule_at_one(one_benchmark, monkeypatch):
+    monkeypatch.setattr(fs.benchmarks, "rolling_beta", lambda procode, window, start, end: {
+        "fund": 2, "window": window, "house": "HOUSE", "series": [
+            {"afp": "OTHER", "house": False, "points": [["2026-11-25", 0.9], ["2026-11-26", 0.95]]},
+            {"afp": "HOUSE", "house": True, "points": [["2026-11-25", 1.02], ["2026-11-26", 1.04]]},
+            {"afp": "LATE", "house": False, "points": []}]})
+    chart, = fs.render({"fund": 2, "blocks": [
+        {"key": "bench.rolling_beta", "params": {"window": 40}}]})["blocks"]
+    assert chart["kind"] == "chart" and chart["title"] == "Rolling beta"
+    assert [(t["name"], t["house"], t["short"]) for t in chart["traces"]] == [
+        ("OTHER", False, "OTH"), ("HOUSE", True, "HOU")]
+    assert chart["traces"][1]["y"] == [1.02, 1.04]              # a beta is not a percent
+    assert "y_suffix" not in chart and chart["rules"][0]["at"] == 1.0
+    assert chart["subtitle"] == "Fund 2 vs Index · 40-day window · YTD"
+
+
 def test_a_sheet_without_a_fund_is_refused():
     with pytest.raises(ValueError, match="fund"):
         fs.render({"blocks": []})

@@ -36,6 +36,7 @@ import { useDashboard } from '../../components/DashboardProvider';
 import { useModule } from '../../components/ModuleContext';
 import { chartTheme } from '../../lib/theme';
 import { endLabels, labelValue } from '../../lib/endLabels';
+import { sharedBins } from '../../lib/histogram';
 
 const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
 
@@ -419,16 +420,11 @@ export default function BenchmarksPanelPage() {
     line: { color: refColor(a.against), width: 2.2 },
     hovertemplate: `<b>vs ${a.reference}</b>  %{y:+,.2f}%<extra></extra>`,
   }));
-  const alphaValues = shownAlphas.flatMap((a) => a.points.map((p) => p[1] * 100));
-  const alphaLo = Math.min(...alphaValues);
-  const alphaBin = (Math.max(...alphaValues) - alphaLo) / 30;
+  // Thirty bins over all the references together.
+  const alphaBins = sharedBins(shownAlphas.map((a) => a.points.map((p) => p[1] * 100)));
   const histTraces = shownAlphas.map((a) => ({
     x: a.points.map((p) => p[1] * 100), type: 'histogram', name: `vs ${a.reference}`,
-    // Thirty bins over all the references together; the last edge a hair
-    // past the largest value so that it falls inside a bin.
-    ...(alphaBin > 0
-      ? { autobinx: false, xbins: { start: alphaLo, end: alphaLo + alphaBin * 30.001, size: alphaBin } }
-      : { nbinsx: 30 }),
+    ...alphaBins,
     marker: { color: refColor(a.against) }, opacity: severalAlphas ? 0.45 : 0.5,
     hovertemplate: `vs ${a.reference}  ·  %{x}%  ·  %{y} dates<extra></extra>`,
   }));

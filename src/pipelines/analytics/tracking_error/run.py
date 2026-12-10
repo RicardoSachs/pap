@@ -29,6 +29,14 @@
 #     `contribution_vs_bench` on excess returns over the benchmark
 #     (legs spread over the holdings), with the standalone TE of each
 #     position; docs/TRACKING_ERROR_GROUPS.md section 2
+#   - beta: the fund's ex-ante beta to the benchmark from the same
+#     covariance (`beta_bench`, `beta_contribution` in `detail`), and
+#     the split of TE into the beta bet (te_beta = |beta - 1| x
+#     benchmark volatility) and the rest (te_residual)
+#   - vol: the fund's absolute volatility sqrt(port' S port), with
+#     `asset_vol`, `vol_standalone`, `vol_contribution` in `detail`;
+#     bench_vol is the benchmark's. Unlike TE, it depends on the
+#     reporting currency and stale prices do not cancel out of it.
 #   - te_zero_vol repeats the calculation with every non-'full' asset
 #     removed from the active weights: the gap to te is how much of
 #     the answer rests on the backfill
@@ -120,11 +128,22 @@ def compute(
     te_zero_vol, _ = model.tracking_error(active.where(info["tier"] == "full", 0.0), cov)
 
     versus, uncovered = model.versus_benchmark(port, bench, cov)
+    betas, fund_beta, bench_vol = model.beta(port, bench, cov)
+    te_beta = abs(fund_beta - 1) * bench_vol
+    vols, vol = model.volatility(port, cov)
     detail = info.assign(w_port=port, w_bench=bench, active=active,
-                         contribution=contribution).join(versus)
+                         contribution=contribution).join(versus).join(betas).join(vols)
     return {
         "te": te,
         "te_zero_vol": te_zero_vol,
+        # te^2 == te_beta^2 + te_residual^2 (model.beta)
+        "beta": fund_beta,
+        "bench_vol": bench_vol,
+        # absolute volatility of the fund, in the reporting currency
+        "vol": vol,
+        "corr_bench": fund_beta * bench_vol / vol if vol > 0 else None,
+        "te_beta": te_beta,
+        "te_residual": float(np.sqrt(max(te ** 2 - te_beta ** 2, 0.0))),
         # contribution_vs_bench.sum() + this == te (model.versus_benchmark)
         "uncovered_vs_bench": uncovered,
         "n_days": len(returns),
@@ -326,7 +345,8 @@ def run_series(
             "portfolio_id": port["portfolio_id"],
             "benchmark_portfolio_id": bench["portfolio_id"],
             "date": d, "window_days": window_days, "halflife_days": halflife_days or 0,
-            "te": res["te"], "te_zero_vol": res["te_zero_vol"],
+            "te": res["te"], "te_zero_vol": res["te_zero_vol"], "beta": res["beta"],
+            "vol": res["vol"], "vol_bench": res["bench_vol"],
             "coverage": full / gross if gross else None,
             "w_port_sum": res["w_port_sum"], "n_assets": len(detail),
         })

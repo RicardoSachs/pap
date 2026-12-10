@@ -3,9 +3,11 @@
 // Risk · Tracking error. Ex-ante tracking error of the fund in the global
 // pill against a benchmark picked here, over /api/risk:
 //
-//   - KPI strip: TE, the same with short-history names removed, the
-//     scenario TE once trades exist, coverage and NAV seen by the model
-//   - history: the stored rolling series (weights of each date, window
+//   - KPI strip: TE, the same with short-history names removed, the beta
+//     to the benchmark, the absolute volatility, the scenario TE once trades
+//     exist, coverage and NAV seen by the model
+//   - history: the stored rolling series of TE or volatility (one big chart,
+//     switched) and, under it, of beta (weights of each date, window
 //     ending on it) inside the pill's period; "Compute history" recomputes
 //     that range in the shared background task
 //   - calculator: trades as weight changes (% of NAV) against a cash line or
@@ -23,6 +25,16 @@
 //           (the position alone) and correlation with the active return.
 //           contribution = sign(weight) x standalone x correlation. NAV the
 //           model did not see is an "Uncovered NAV" row, so it still sums.
+// The same selector has a third view that is not a split of TE:
+//   beta    the fund's ex-ante beta to the benchmark, same covariance.
+//           Asset beta x fund weight = beta contribution; they sum to the
+//           fund's beta (a plain number, not %). The "Beta" tile also gives
+//           the TE split: beta bet and residual, whose squares add to TE^2.
+//   vol     the fund's absolute volatility in PEN, same covariance. Asset
+//           vol (100% in the asset), standalone (the position alone) and
+//           contributions that sum to the fund's volatility.
+// The big history chart shows TE or volatility (fund and benchmark), picked
+// by "Chart"; beta keeps its small chart under it.
 // Asset keys are entity ids as text, or CCY_<code> for a currency exposure
 // (cash, deposits, receivables and forward legs of that currency).
 // ---------------------------------------------------------------------------
@@ -54,7 +66,15 @@ const ESTIMATORS = [
   ['63', 'EWMA · half-life 63 days'],
   ['11.2', 'EWMA · λ 0.94 (11.2 days)'],
 ];
-const VIEWS = [['active', 'On active weights'], ['bench', 'Versus benchmark']];
+const VIEWS = [['active', 'TE · on active weights'], ['bench', 'TE · versus benchmark'], ['beta', 'Beta'], ['vol', 'Volatility']];
+const VIEW_TITLE = { active: 'on active weights', bench: 'versus benchmark', beta: 'beta to the benchmark', vol: 'fund volatility' };
+// which row fields a view decomposes, and the total they sum to
+const FIELDS = { active: ['contribution', 'share'], bench: ['contribution_bench', 'share_bench'],
+  beta: ['beta_contribution'], vol: ['vol_contribution'] };
+const TOTAL = { active: 'te', bench: 'te', beta: 'beta', vol: 'vol' };
+const CHARTS = [['te', 'Tracking error'], ['vol', 'Volatility']];
+// the calculator's result: [label, field, shown as %]
+const MEASURES = [['Tracking error', 'te', true], ['Beta', 'beta', false], ['Volatility', 'vol', true]];
 const FREQS = [['weekly', 'Weekly'], ['monthly', 'Month-end'], ['daily', 'Daily']];
 
 const signed = (x, digits = 2) => (x == null ? '—' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(digits)}%`);
@@ -70,6 +90,7 @@ export default function RiskPage() {
   const [halflife, setHalflife] = useState('');
   const [freq, setFreq] = useState('weekly');
   const [view, setView] = useState('active');
+  const [chart, setChart] = useState('te');         // what the big history chart shows
 
   const [base, setBase] = useState(null);
   const [scenario, setScenario] = useState(null);
@@ -245,18 +266,20 @@ export default function RiskPage() {
   const rows = useMemo(() => {
     const scn = Object.fromEntries((scenario?.rows || []).map((r) => [r.key, r]));
     const keys = [...new Set([...baseRows.map((r) => r.key), ...Object.keys(scn)])];
-    const cf = view === 'bench' ? 'contribution_bench' : 'contribution';
-    const sf = view === 'bench' ? 'share_bench' : 'share';
+    const [cf, sf] = FIELDS[view];
+    const whole = base?.[TOTAL[view]];
     const out = keys.map((k) => {
       const b = byKey[k]; const s = scn[k];
       const ref = b || s;
       return {
+        beta_bench: ref.beta_bench, asset_vol: ref.asset_vol, vol_standalone: b?.vol_standalone ?? 0,
         asset_te: ref.asset_te, corr: b?.corr ?? null, standalone: b?.standalone ?? 0,
         scn_standalone: s ? s.standalone : null,
         __key: k, key: k, name: ref.name, kind: ref.kind, tier: (s || ref).tier,
         n_obs: (s || ref).n_obs, beta: (s || ref).beta,
         w_port: b?.w_port ?? 0, w_bench: ref.w_bench, active: b?.active ?? -ref.w_bench,
-        contribution: b?.[cf] ?? 0, share: b?.[sf] ?? 0,
+        contribution: b?.[cf] ?? 0,
+        share: sf ? b?.[sf] ?? 0 : whole ? (b?.[cf] ?? 0) / whole : null,
         scn_w_port: s ? s.w_port : null,
         scn_contribution: s ? s[cf] : null,
         scn_change: s ? s[cf] - (b?.[cf] ?? 0) : null,
@@ -279,6 +302,13 @@ export default function RiskPage() {
   const gross = baseRows.reduce((s, r) => s + Math.abs(r.active), 0);
   const fullGross = baseRows.filter((r) => r.tier === 'full').reduce((s, r) => s + Math.abs(r.active), 0);
   const change = scenario && base ? scenario.te - base.te : null;
+  // the beta view shows plain numbers, the TE views percentages
+  const isBeta = view === 'beta';
+  const unit = isBeta ? 1 : 100;
+  const fmtC = (v) => (v == null ? '—' : isBeta ? v.toFixed(3) : pct(v, 3));
+  const fmtD = (v) => (v == null ? '—' : isBeta ? `${v >= 0 ? '+' : ''}${v.toFixed(3)}` : signed(v, 3));
+  const total = base?.[TOTAL[view]];
+  const scnTotal = scenario?.[TOTAL[view]];
   const movers = scenario
     ? rows.filter((r) => Math.abs(r.scn_change || 0) > 5e-6)
       .sort((a, b) => Math.abs(b.scn_change) - Math.abs(a.scn_change)).slice(0, 3)
@@ -289,8 +319,15 @@ export default function RiskPage() {
       meta: base ? `as of ${base.as_of} · ${base.n_days} daily returns` : '' },
     { label: 'Short history at zero vol', value: base ? pct(base.te_zero_vol) : '—',
       meta: 'gap to TE = what rests on the backfill' },
+    { label: 'Beta', value: base?.beta != null ? base.beta.toFixed(2) : '—',
+      meta: base?.te_beta != null ? `active ${base.beta >= 1 ? '+' : ''}${(base.beta - 1).toFixed(2)} · TE split: beta bet ${pct(base.te_beta)} · residual ${pct(base.te_residual)}` : '' },
+    { label: 'Volatility (PEN)', value: base?.vol != null ? pct(base.vol) : '—',
+      meta: base?.vol != null
+        ? `benchmark ${pct(base.vol_bench)} · correlation ${base.corr_bench == null ? '—' : base.corr_bench.toFixed(2)}` : '' },
     { label: 'Scenario TE', value: scenario ? pct(scenario.te) : '—', accent: true,
-      meta: scenario ? `${signed(change)} vs base · ${trades.length} trade${trades.length === 1 ? '' : 's'}` : 'add a trade in the calculator' },
+      meta: scenario
+        ? `${signed(change)} vs base · beta ${scenario.beta.toFixed(2)} · ${trades.length} trade${trades.length === 1 ? '' : 's'}`
+        : 'add a trade in the calculator' },
     { label: 'Coverage', value: gross ? pct(fullGross / gross, 1) : '—', meta: 'active weight on full history' },
     { label: 'NAV in model', value: base ? pct(base.w_port_sum, 1) : '—',
       meta: base?.aum != null ? `AUM ${num(base.aum, 0)}` : '' },
@@ -301,8 +338,8 @@ export default function RiskPage() {
     .slice(0, TOP_N).reverse();
   const bar = (name, field, color) => ({
     type: 'bar', orientation: 'h', name, marker: { color },
-    y: top.map((r) => r.name), x: top.map((r) => (r[field] ?? 0) * 100),
-    hovertemplate: '%{y}: %{x:.3f}%<extra></extra>',
+    y: top.map((r) => r.name), x: top.map((r) => (r[field] ?? 0) * unit),
+    hovertemplate: `%{y}: %{x:.3f}${isBeta ? '' : '%'}<extra></extra>`,
   });
   const barTraces = scenario
     ? [bar('Base', 'contribution', BLUE), bar('Scenario', 'scn_contribution', AMBER)]
@@ -316,6 +353,20 @@ export default function RiskPage() {
       x: history.map((h) => h.date), y: history.map((h) => h.te_zero_vol * 100),
       hovertemplate: '%{x}: %{y:.2f}%<extra></extra>' },
   ];
+  const volHistory = history.filter((h) => h.vol != null);
+  const volLine = (name, field, color) => ({
+    type: 'scatter', mode: 'lines+markers', name, line: { color },
+    x: volHistory.map((h) => h.date), y: volHistory.map((h) => h[field] * 100),
+    hovertemplate: '%{x}: %{y:.2f}%<extra></extra>',
+  });
+  const volTraces = [volLine('Fund', 'vol', BLUE), volLine('Benchmark', 'vol_bench', AMBER)];
+  // rows stored before the beta and volatility columns existed have none until recomputed
+  const betaHistory = history.filter((h) => h.beta != null);
+  const betaTraces = [
+    { type: 'scatter', mode: 'lines+markers', name: 'Beta', line: { color: BLUE },
+      x: betaHistory.map((h) => h.date), y: betaHistory.map((h) => h.beta),
+      hovertemplate: '%{x}: %{y:.3f}<extra></extra>' },
+  ];
 
   const cols = [
     { key: 'name', label: 'Asset', align: 'left',
@@ -325,7 +376,7 @@ export default function RiskPage() {
     { key: 'tier', label: 'History', align: 'left',
       render: (v) => <span className={v === 'full' ? '' : 'neg'}>{v}</span> },
     { key: 'n_obs', label: 'Obs', numeric: true, defaultHidden: true },
-    { key: 'beta', label: 'Beta', numeric: true, defaultHidden: true, render: (v) => (v == null ? '—' : v.toFixed(2)) },
+    { key: 'beta', label: 'Bucket beta', numeric: true, defaultHidden: true, render: (v) => (v == null ? '—' : v.toFixed(2)) },
     { key: 'w_port', label: 'Fund', numeric: true, render: (v) => pct(v) },
     { key: 'w_bench', label: 'Bench', numeric: true, render: (v) => pct(v) },
     { key: 'active', label: 'Active', numeric: true, render: (v) => signed(v) },
@@ -334,21 +385,31 @@ export default function RiskPage() {
       { key: 'standalone', label: 'Standalone TE', numeric: true, render: (v) => pct(v, 3) },
       { key: 'corr', label: 'Corr', numeric: true, render: (v) => (v == null ? '—' : v.toFixed(2)) },
     ] : []),
-    { key: 'contribution', label: 'Contribution', numeric: true, render: (v) => pct(v, 3) },
-    { key: 'share', label: 'Share of TE', numeric: true, render: (v) => pct(v, 1) },
+    ...(isBeta ? [
+      { key: 'beta_bench', label: 'Asset beta', numeric: true, render: (v) => (v == null ? '—' : v.toFixed(2)) },
+    ] : []),
+    ...(view === 'vol' ? [
+      { key: 'asset_vol', label: 'Asset vol', numeric: true, render: (v) => pct(v) },
+      { key: 'vol_standalone', label: 'Standalone vol', numeric: true, render: (v) => pct(v, 3) },
+    ] : []),
+    { key: 'contribution', label: { beta: 'Beta contribution', vol: 'Vol contribution' }[view] || 'Contribution',
+      numeric: true, render: fmtC },
+    { key: 'share', label: `Share of ${{ beta: 'beta', vol: 'volatility' }[view] || 'TE'}`, numeric: true,
+      render: (v) => pct(v, 1) },
     ...(scenario ? [
       { key: 'scn_w_port', label: 'Scn fund', numeric: true, render: (v) => pct(v) },
       ...(view === 'bench' ? [{ key: 'scn_standalone', label: 'Scn standalone', numeric: true, render: (v) => pct(v, 3) }] : []),
-      { key: 'scn_contribution', label: 'Scn contribution', numeric: true, render: (v) => pct(v, 3) },
+      { key: 'scn_contribution', label: 'Scn contribution', numeric: true, render: fmtC },
+      // more beta is not "more risk": no red/green in the beta view
       { key: 'scn_change', label: 'Δ contribution', numeric: true,
-        render: (v) => <span className={tone(v)}>{signed(v, 3)}</span>, csv: (v) => v },
+        render: (v) => <span className={isBeta ? '' : tone(v)}>{fmtD(v)}</span>, csv: (v) => v },
     ] : []),
   ];
   const totalRow = {
     name: 'Total',
-    contribution: base ? pct(base.te, 3) : '',
-    share: base ? pct(1, 1) : '',
-    ...(scenario ? { scn_contribution: pct(scenario.te, 3), scn_change: signed(change, 3) } : {}),
+    contribution: total != null ? fmtC(total) : '',
+    share: total != null ? pct(1, 1) : '',
+    ...(scenario ? { scn_contribution: fmtC(scnTotal), scn_change: fmtD(scnTotal - total) } : {}),
   };
   const warnings = [
     base?.fx_missing?.length ? `No FX series for ${base.fx_missing.join(', ')}: that exposure carries no currency risk.` : null,
@@ -381,7 +442,7 @@ export default function RiskPage() {
             </select></div>
           <div className="field"><label htmlFor="r-view">Contributions</label>
             <select id="r-view" className="select" value={view} onChange={(e) => setView(e.target.value)}
-              title="Same tracking error, split on active weights or on excess returns over the benchmark">
+              title="What the contributors chart and the detail table decompose: the tracking error (two ways), the fund's beta or its volatility">
               {VIEWS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select></div>
           {asOf && <div className="field"><label aria-hidden="true">&nbsp;</label>
@@ -397,10 +458,21 @@ export default function RiskPage() {
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 18, alignItems: 'start' }}>
         <div className="panel">
           <div className="panel-title">History · rolling ex-ante ({range.from} → {range.to})</div>
-          {history.length
-            ? <PlotlyChart data={historyTraces} layout={{ yaxis: { title: '%', rangemode: 'tozero' } }} style={{ height: '320px' }} />
-            : <div className="muted">No stored history for this pair, covariance and period.</div>}
+          {!history.length ? <div className="muted">No stored history for this pair, covariance and period.</div>
+            : chart === 'vol' && !volHistory.length
+              ? <div className="muted">Volatility is not stored for these dates yet: compute the history again.</div>
+              : <PlotlyChart data={chart === 'vol' ? volTraces : historyTraces}
+                layout={{ yaxis: { title: '%' } }} style={{ height: '320px' }} />}
+          {history.length > 0 && (betaHistory.length
+            ? <PlotlyChart data={betaTraces}
+              layout={{ yaxis: { title: 'beta' }, shapes: [{ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: 1, y1: 1,
+                line: { color: AMBER, dash: 'dot', width: 1 } }] }} style={{ height: '200px' }} />
+            : <div className="muted">Beta is not stored for these dates yet: compute the history again.</div>)}
           <div className="controls" style={{ marginTop: 12 }}>
+            <div className="field"><label htmlFor="r-chart">Chart</label>
+              <select id="r-chart" className="select" value={chart} onChange={(e) => setChart(e.target.value)}>
+                {CHARTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select></div>
             <div className="field"><label htmlFor="r-freq">Cadence</label>
               <select id="r-freq" className="select" value={freq} onChange={(e) => setFreq(e.target.value)}>
                 {FREQS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -413,12 +485,12 @@ export default function RiskPage() {
         </div>
 
         <div className="panel">
-          <div className="panel-title">Top {TOP_N} contributors · {view === 'bench' ? 'versus benchmark' : 'on active weights'} (% of tracking error units)</div>
+          <div className="panel-title">Top {TOP_N} contributors · {VIEW_TITLE[view]} ({isBeta ? 'beta units' : '%, annualised'})</div>
           {loading ? <div className="loading">Loading… the first read of a date takes a while.</div>
             : rows.length
               ? <PlotlyChart data={barTraces}
                 layout={{ barmode: 'group', margin: { l: 170, r: 20, t: 10, b: 40 },
-                  xaxis: { title: '%', zeroline: true, zerolinewidth: 2 }, yaxis: { automargin: true } }}
+                  xaxis: { title: isBeta ? 'beta' : '%', zeroline: true, zerolinewidth: 2 }, yaxis: { automargin: true } }}
                 style={{ height: `${Math.max(320, top.length * (scenario ? 34 : 24))}px` }} />
               : <div className="muted">—</div>}
         </div>
@@ -502,18 +574,44 @@ export default function RiskPage() {
           {recalculating && <span className="muted">Recalculating…</span>}
           {scenario && (
             <span className="mono" style={{ opacity: recalculating ? 0.5 : 1 }}>
-              TE {pct(base.te)} → {pct(scenario.te)} (<span className={tone(change)}>{signed(change)}</span>)
-              {movers.length > 0 && <> · biggest moves: {movers.map((r, i) => (
-                <span key={r.key}>{i ? ', ' : ''}{r.name} <span className={tone(r.scn_change)}>{signed(r.scn_change, 3)}</span></span>
+              {movers.length > 0 && <>Biggest moves ({VIEW_TITLE[view]}): {movers.map((r, i) => (
+                <span key={r.key}>{i ? ', ' : ''}{r.name} <span className={isBeta ? '' : tone(r.scn_change)}>{fmtD(r.scn_change)}</span></span>
               ))}</>}
             </span>
           )}
           {calcError && <span className="neg">{calcError}</span>}
         </div>
+        {scenario && (
+          <div className="table-wrap" style={{ marginTop: 8, maxWidth: 460, opacity: recalculating ? 0.5 : 1 }}>
+            <table>
+              <thead><tr><th>Measure</th><th className="num">Base</th><th className="num">Scenario</th>
+                <th className="num">Change</th></tr></thead>
+              <tbody>
+                {MEASURES.map(([label, f, isPct]) => {
+                  const d = scenario[f] - base[f];
+                  const show = (v) => (isPct ? pct(v) : v.toFixed(3));
+                  return (
+                    <tr key={f}><td>{label}</td><td className="num">{show(base[f])}</td>
+                      <td className="num">{show(scenario[f])}</td>
+                      <td className="num"><span className={isPct ? tone(d) : ''}>
+                        {isPct ? signed(d) : `${d >= 0 ? '+' : ''}${d.toFixed(3)}`}</span></td></tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       <div className="panel">
-        <div className="panel-title">Detail · {view === 'bench' ? 'versus benchmark' : 'on active weights'}</div>
+        <div className="panel-title">Detail · {VIEW_TITLE[view]}</div>
+        {view === 'vol' && <p className="page-sub">Absolute risk of the fund in PEN, not against the benchmark.
+          Asset vol: volatility of 100% in the asset. Standalone vol: weight × asset vol. Contribution: the
+          position&apos;s part of the fund&apos;s volatility after diversification; the column sums to it, the
+          standalone column does not. Stale prices understate these numbers.</p>}
+        {isBeta && <p className="page-sub">Asset beta: sensitivity of the asset&apos;s PEN return to the benchmark&apos;s.
+          Beta contribution = fund weight × asset beta; the column sums to the fund&apos;s beta. Benchmark-only legs
+          and NAV the model did not see contribute nothing.</p>}
         {view === 'bench' && <p className="page-sub">Each holding against the whole benchmark. Asset TE: tracking
           error of 100% in the asset. Standalone TE: weight × asset TE, the position as the only bet. Contribution
           = standalone × correlation with the fund&apos;s active return (signed by the weight); it sums to the

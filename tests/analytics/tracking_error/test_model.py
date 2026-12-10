@@ -10,6 +10,11 @@
 #   - versus benchmark: asset TE is the sd of the simulated excess
 #     return, contributions + uncovered = TE with weights that do
 #     not sum to 1, contribution = sign * standalone * correlation
+#   - beta: the OLS slope of the simulated fund return on the
+#     benchmark's, contributions sum to it, and TE^2 = beta bet^2 +
+#     residual variance
+#   - volatility: the sd of the simulated fund return; contributions
+#     sum to it
 #   - backfill: real days untouched, filled days = beta * bucket,
 #     beta recovered, diagonal term = s2 * n_filled / n_total
 #   - proxy tier: beta 1 and the bucket's median residual variance
@@ -24,8 +29,8 @@ import pandas as pd
 import pytest
 
 from src.pipelines.analytics.tracking_error.model import (
-    TRADING_DAYS, backfill_short, covariance, daily_returns, tracking_error,
-    versus_benchmark,
+    TRADING_DAYS, backfill_short, beta, covariance, daily_returns, tracking_error,
+    versus_benchmark, volatility,
 )
 
 
@@ -154,6 +159,38 @@ def test_compute_end_to_end_currency_legs():
     a = res["detail"]["active"]
     assert float(a @ res["cov"] @ a) == pytest.approx(res["te"] ** 2)
     assert res["filled"].shape == res["returns"].shape
+
+
+def test_beta_is_the_regression_slope_and_splits_te():
+    r = _returns()
+    cov = r.cov() * TRADING_DAYS
+    port = pd.Series([0.5, 0.3, -0.1, 0.2, 0.0], index=r.columns)     # sums to 0.9
+    bench = pd.Series([0.0, 0.2, 0.0, 0.3, 0.5], index=r.columns)
+    frame, fund_beta, bench_vol = beta(port, bench, cov)
+
+    rb = r @ bench
+    assert fund_beta == pytest.approx((r @ port).cov(rb) / rb.var())
+    np.testing.assert_allclose(frame["beta_bench"], [r[c].cov(rb) / rb.var() for c in r.columns])
+    assert frame["beta_contribution"].sum() == pytest.approx(fund_beta)
+    assert bench_vol == pytest.approx(rb.std() * np.sqrt(TRADING_DAYS))
+    assert beta(bench, bench, cov)[1] == pytest.approx(1)
+
+    # TE^2 = beta bet^2 + variance of what the benchmark does not explain
+    active = r @ (port - bench)
+    residual = (active - (fund_beta - 1) * rb).var() * TRADING_DAYS
+    te, _ = tracking_error(port - bench, cov)
+    assert te ** 2 == pytest.approx(((fund_beta - 1) * bench_vol) ** 2 + residual)
+
+
+def test_volatility_is_sd_of_fund_return():
+    r = _returns()
+    cov = r.cov() * TRADING_DAYS
+    port = pd.Series([0.5, 0.3, -0.1, 0.2, 0.0], index=r.columns)
+    frame, vol = volatility(port, cov)
+    assert vol == pytest.approx((r @ port).std() * np.sqrt(TRADING_DAYS))
+    assert frame["vol_contribution"].sum() == pytest.approx(vol)
+    np.testing.assert_allclose(frame["asset_vol"], r.std() * np.sqrt(TRADING_DAYS))
+    np.testing.assert_allclose(frame["vol_standalone"], port.abs() * frame["asset_vol"])
 
 
 def test_versus_benchmark_decomposition():

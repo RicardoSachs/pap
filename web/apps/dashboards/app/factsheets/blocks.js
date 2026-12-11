@@ -22,6 +22,11 @@ const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr:
 // Lines that are not an AFP (a benchmark, a single series): a fixed order
 // of tones, the first one the brand's.
 const SCREEN_EXTRA = ['#E83224', '#4C8DF6', '#E0A030', '#2DD4A0'];
+// Bars (contributions by asset) are of no AFP: one calm tone, the Risk
+// screen's blue, darker on paper.
+const BAR_INK = { screen: '#5B8CFF', paper: '#3b6fb6' };
+// The longest asset name written whole next to its bar.
+const BAR_LABEL = { wide: 30, compact: 18 };
 // On paper a line that is not an AFP (a benchmark) goes dark: the AFPs keep
 // the colors they have on screen, so the reader finds each one where the
 // monitor taught them to look.
@@ -47,6 +52,10 @@ const afpName = (name) => String(name).replace(/ F\d$/, '');
  * `plotPx` is the height of the plotting area, needed to keep neighbouring
  * labels a line of type apart; `compact` (a narrow block) thins the date
  * axis. The room the labels need on the right comes back as `labelMargin`.
+ *
+ * A bar chart (`type: 'bar'`: labels, values and the figure written at the
+ * end of each bar) lies on its side, the first line on top. The bars sit
+ * on positions, not on their names: two assets of one name stay two bars.
  */
 export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false, nticks = 0 } = {}) {
   const t = paper ? { muted: '#666666', text: '#222222' } : chartTheme();
@@ -70,7 +79,20 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
   // each in the color of what it is measured against, seen through.
   const referenced = (r) => r.benchmark || r.color_of;
   const bins = sharedBins((block.traces || []).filter((tr) => tr.type === 'histogram').map((tr) => tr.x));
-  const data = (block.traces || []).map((tr) => (tr.type === 'histogram' ? {
+  const bars = (block.traces || []).some((tr) => tr.type === 'bar');
+  const short = (s) => {
+    const max = compact ? BAR_LABEL.compact : BAR_LABEL.wide;
+    const text = String(s ?? '');
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+  };
+  const data = (block.traces || []).map((tr) => (tr.type === 'bar' ? {
+    type: 'bar', orientation: 'h', name: tr.name,
+    y: tr.labels.map((_, i) => i), x: tr.values, customdata: tr.labels,
+    text: tr.texts, textposition: 'outside', cliponaxis: false,
+    textfont: { size: paper ? 19 : 10, color: t.text },
+    marker: { color: paper ? BAR_INK.paper : BAR_INK.screen },
+    hovertemplate: '<b>%{customdata}</b>  %{text}<extra></extra>',
+  } : tr.type === 'histogram' ? {
     x: tr.x, type: 'histogram', ...bins, name: tr.name,
     ...(referenced(tr)
       ? { marker: { color: colorFor(tr) }, opacity: paper ? 0.55 : 0.5 }
@@ -111,13 +133,24 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
 
   const histogram = data.some((d) => d.type === 'histogram');
   const layout = {
-    hovermode: histogram ? 'closest' : 'x unified',
+    hovermode: histogram || bars ? 'closest' : 'x unified',
     showlegend: data.length > 1,
     bargap: 0.04, barmode: 'overlay',
     shapes, annotations,
     xaxis: { title: block.x_title, ticksuffix: block.x_suffix || '', hoverformat: histogram ? undefined : '%d %b %Y' },
     yaxis: { title: block.y_title, ticksuffix: block.y_suffix || '', zeroline: !!block.zero },
   };
+  if (bars) {
+    const first = (block.traces || []).find((tr) => tr.type === 'bar');
+    // Room past the longest bar on each side for the figure written there.
+    const lo = Math.min(0, ...first.values); const hi = Math.max(0, ...first.values);
+    const pad = (hi - lo || 1) * (compact ? 0.3 : 0.2);
+    layout.bargap = 0.25;
+    layout.xaxis = { ...layout.xaxis, hoverformat: undefined, zeroline: true, zerolinewidth: paper ? 2 : 1.4,
+      range: [lo < 0 ? lo - pad : 0, hi > 0 ? hi + pad : 0], nticks: compact ? 4 : 7 };
+    layout.yaxis = { autorange: 'reversed', automargin: true, zeroline: false, showgrid: false,
+      tickmode: 'array', tickvals: first.labels.map((_, i) => i), ticktext: first.labels.map(short) };
+  }
   // Several histograms are told apart by a legend. On screen it goes over
   // the plot: under it, it ran into the axis title. (The PDF places its own.)
   if (histogram && data.length > 1 && !paper) {
@@ -195,8 +228,10 @@ export function BlockView({ block, cfg, height = 'normal', width = 'full' }) {
     const { data, layout, labelMargin } = plotOf(block, {
       cfg, plotPx: px - margin.t - margin.b, compact: width === 'third',
       nticks: { half: 5, two_thirds: 7 }[width] || 0 });
+    // Keyed by its box: Plotly keeps the size it was first drawn with, so a
+    // block taken to half width left a chart twice as wide, cut by the box.
     body = (
-      <PlotlyChart data={data} style={{ width: '100%', height: px }}
+      <PlotlyChart key={`${width}-${height}`} data={data} style={{ width: '100%', height: px }}
         layout={{ ...layout, margin: { ...margin, r: Math.max(16, labelMargin) } }} />
     );
   }

@@ -62,7 +62,9 @@ function paperLayout(layout, { margin, widthMm }) {
 // Type size of a table that has to fit `n` columns in `w` millimetres.
 function tableType(b, w) {
   const n = b.columns.length;
-  const first = Math.min(26, w * 0.24);
+  // A first column of names (assets) takes more of the row than one of
+  // short labels (an AFP, a window).
+  const first = b.columns[0]?.wide ? Math.min(52, w * 0.3) : Math.min(26, w * 0.24);
   const per = n > 1 ? (w - first) / (n - 1) : w;
   // A few columns in a narrow box (a composition next to a chart): the
   // figures must not break in two, so the type steps down instead.
@@ -168,9 +170,17 @@ export async function downloadFactsheet({ sheet, rendered, cfg }) {
           overflow: first ? 'visible' : 'linebreak' },
         headStyles: { fillColor: [240, 240, 240], textColor: [60, 60, 60], fontStyle: 'bold' },
         columnStyles: Object.fromEntries(b.columns.map((c, i) => [i,
-          c.align === 'left' ? { halign: 'left', ...(first && i === 0 ? { cellWidth: first } : {}) }
+          c.align === 'left' ? { halign: 'left', ...(first && i === 0 ? { cellWidth: first } : {}),
+            // A name longer than its column ends in an ellipsis: left to run
+            // on, the next cell was painted over it.
+            ...(first && i === 0 && c.wide ? { overflow: 'ellipsize' } : {}) }
             : (first ? {} : { cellWidth: 'wrap' })])),
         didParseCell: (d) => {
+          // The head follows its column: over text, on the left.
+          if (d.section === 'head' && b.columns[d.column.index]?.align === 'left') d.cell.styles.halign = 'left';
+          // A head longer than its column breaks in two lines ("Standalone /
+          // TE") instead of running over its neighbour.
+          if (d.section === 'head' && first) d.cell.styles.overflow = 'linebreak';
           if (d.section !== 'body') return;
           const r = b.rows[d.row.index];
           if (r.bold) { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = HOUSE_SHADE; }

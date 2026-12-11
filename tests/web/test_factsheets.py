@@ -75,16 +75,19 @@ def test_lines_are_labelled_by_short_names():
     assert (two["Index A"], two["Index B"]) == ("BMK2a", "BMK2b")
 
 
-def test_the_catalog_is_consistent_and_covers_unit_value_and_benchmarks():
+def test_the_catalog_is_consistent_and_covers_unit_value_benchmarks_and_risk():
     blocks = fs.catalog()
-    assert {b["module"] for b in blocks} == {"SPP Unit Value", "Benchmarks", "Text"}
+    assert {b["module"] for b in blocks} == {"SPP Unit Value", "Benchmarks", "Risk", "Text"}
     assert len({b["key"] for b in blocks}) == len(blocks)
     for b in blocks:
         assert "fn" not in b and b["title"] and b["description"]
         assert b["kind"] in ("table", "chart", "stats", "text", "heading")
         for p in b["params"]:
-            assert p["type"] in ("period", "window", "months", "benchmark", "against", "text")
+            assert p["type"] in ("period", "window", "months", "benchmark", "against", "text",
+                                 "portfolio", "count", "choice")
             assert {"key", "label", "default"} <= set(p)
+            if p["type"] == "choice":
+                assert p["default"] in [value for value, _ in p["options"]]
 
 
 def test_a_template_keeps_only_what_its_blocks_take():
@@ -313,3 +316,169 @@ def test_the_rolling_beta_block_draws_every_afp_against_the_rule_at_one(one_benc
 def test_a_sheet_without_a_fund_is_refused():
     with pytest.raises(ValueError, match="fund"):
         fs.render({"blocks": []})
+
+
+# ---- Risk --------------------------------------------------------------------
+
+FUNDS = [
+    {"portfolio_id": 1, "procode": "FONDO3", "portfolio_type": "own_account", "display_name": "Fondo 3"},
+    {"portfolio_id": 2, "procode": "FONDO13", "portfolio_type": "own_account", "display_name": None},
+    {"portfolio_id": 3, "procode": "X", "portfolio_type": "own_account", "display_name": "Fondo 2"},
+    {"portfolio_id": 4, "procode": "PEER3", "portfolio_type": "regulator_filing", "display_name": "Peer 3"},
+    {"portfolio_id": 5, "procode": "IDX3", "portfolio_type": "benchmark", "display_name": "Index 3"},
+]
+
+
+def test_a_fund_type_finds_the_own_account_that_ends_in_its_number():
+    assert [p["portfolio_id"] for p in fs.fund_portfolios(FUNDS, 3)] == [1]   # not FONDO13, not the peer
+    assert [p["portfolio_id"] for p in fs.fund_portfolios(FUNDS, 2)] == [3]   # by its name
+    assert fs.fund_portfolios(FUNDS, 0) == []
+
+
+def _asset(key, name, **more):
+    return {"key": key, "name": name, "kind": "security", "tier": "full", "w_port": 0.0,
+            "w_bench": 0.0, "active": 0.0, "contribution": 0.0, "share": 0.0,
+            "contribution_bench": 0.0, "share_bench": 0.0, "asset_te": 0.1, "standalone": 0.0,
+            "corr": 0.5, "beta_bench": 1.0, "beta_contribution": 0.0, "asset_vol": 0.2,
+            "vol_standalone": 0.0, "vol_contribution": 0.0, **more}
+
+
+RISK = {
+    "as_of": "2026-12-09", "n_days": 755, "te": 0.02, "te_zero_vol": 0.018, "beta": 0.9,
+    "te_beta": 0.012, "te_residual": 0.016, "vol": 0.08, "vol_bench": 0.085, "corr_bench": 0.96,
+    "uncovered_bench": 0.001, "w_port_sum": 0.97, "w_bench_sum": 1.0, "aum": 1e9,
+    "stale": ["Old bond"], "fx_missing": [],
+    "rows": [
+        _asset("1", "Alpha", w_port=0.30, w_bench=0.20, active=0.10, contribution=0.012, share=0.6,
+               contribution_bench=0.010, share_bench=0.5, beta_contribution=0.33, vol_contribution=0.03),
+        _asset("2", "Beta", tier="short", w_port=0.10, w_bench=0.30, active=-0.20, contribution=-0.002,
+               share=-0.1, contribution_bench=0.006, share_bench=0.3, beta_contribution=0.09,
+               vol_contribution=0.01),
+        _asset("CCY_USD", "USD cash / FX", kind="currency", w_port=0.57, w_bench=0.50, active=0.07,
+               contribution=0.010, share=0.5, contribution_bench=0.003, share_bench=0.15,
+               beta_contribution=0.48, vol_contribution=0.04),
+    ],
+}
+
+
+def test_the_rows_of_a_risk_view_carry_its_own_contribution_largest_first():
+    active = fs.risk_rows(RISK, "active")
+    assert [r["name"] for r in active] == ["Alpha", "USD cash / FX", "Beta"]
+    assert sum(r["contribution"] for r in active) == pytest.approx(RISK["te"])
+
+    # Versus the benchmark the unseen NAV is a row, so the column still sums.
+    bench = fs.risk_rows(RISK, "bench")
+    assert bench[-1]["name"] == "Uncovered NAV" and bench[-1]["w_port"] == pytest.approx(0.03)
+    assert sum(r["contribution"] for r in bench) == pytest.approx(RISK["te"])
+
+    # Beta and volatility give no share: it is the contribution over the total.
+    beta = fs.risk_rows(RISK, "beta")
+    assert [r["name"] for r in beta] == ["USD cash / FX", "Alpha", "Beta"]
+    assert sum(r["share"] for r in beta) == pytest.approx(1.0)
+    assert fs.risk_coverage(RISK) == pytest.approx(0.17 / 0.37)
+
+
+@pytest.fixture
+def risk_desk(one_benchmark, monkeypatch):
+    calls = []
+
+    def tracking_error(portfolio_id, benchmark, as_of, halflife_days=None):
+        calls.append((portfolio_id, benchmark, str(as_of), halflife_days))
+        if portfolio_id == 3:
+            raise ValueError("No date on or before 2026-12-10 has both positions and holdings.")
+        return RISK
+
+    monkeypatch.setattr(fs.benchmarks, "list_benchmarks", lambda: [
+        {"procode": "IDX", "display_name": "Index", "fund": 3, "points": 300}])
+    monkeypatch.setattr(fs.portfolios, "list_portfolios", lambda: FUNDS)
+    monkeypatch.setattr(fs.risk, "tracking_error", tracking_error)
+    return calls
+
+
+def _render_risk(*blocks):
+    return fs.render({"fund": 3, "blocks": list(blocks)})["blocks"]
+
+
+def test_the_risk_blocks_of_one_sheet_share_one_reading_of_the_model(risk_desk):
+    summary, bars, table = _render_risk(
+        {"key": "risk.summary"}, {"key": "risk.contributors", "params": {"top": 2}},
+        {"key": "risk.detail", "params": {"view": "bench", "top": 2}})
+    assert len(risk_desk) == 1 and risk_desk[0][0] == 1 and risk_desk[0][3] is None
+
+    assert summary["kind"] == "stats" and "Fondo 3 vs " in summary["subtitle"]
+    assert "weights of 09/12/2026" in summary["subtitle"]
+    values = {i["label"]: i["value"] for i in summary["items"]}
+    assert values["Tracking error"] == "2.00%" and values["Beta"] == "0.90"
+    assert values["Coverage"] == "45.9%" and values["NAV in model"] == "97.0%"
+    assert "Stale prices" in summary["note"] and "Old bond" in summary["note"]
+
+    bar = bars["traces"][0]
+    assert bars["kind"] == "chart" and bar["type"] == "bar"
+    assert bar["labels"] == ["Alpha", "USD cash / FX"]
+    assert bar["values"] == pytest.approx([1.2, 1.0]) and bar["texts"] == ["1.200%", "1.000%"]
+    assert "2 largest of 3 lines" in bars["note"]
+
+    labels = [c["label"] for c in table["columns"]]
+    assert labels[6:9] == ["Asset TE", "Standalone TE", "Corr"] and labels[-1] == "Share of TE"
+    assert [r["cells"][0] for r in table["rows"]] == ["Alpha", "Beta", "Other (2 lines)", "Total"]
+    assert table["rows"][2]["cells"][-2:] == ["0.400%", "20.0%"]      # 0.3% + 0.1% uncovered
+    assert table["rows"][-1]["cells"][-2:] == ["2.000%", "100.0%"] and table["rows"][-1]["bold"]
+
+
+def test_a_risk_view_in_beta_units_is_printed_as_plain_numbers(risk_desk):
+    (bars,) = _render_risk({"key": "risk.contributors",
+                            "params": {"view": "beta", "estimator": "63"}})
+    assert risk_desk[0][3] == 63.0
+    assert bars["x_suffix"] == "" and bars["traces"][0]["texts"][0] == "0.480"
+    assert "total 0.900" in bars["subtitle"] and "half-life 63 days" in bars["subtitle"]
+
+
+def test_a_risk_block_says_what_it_could_not_read(risk_desk):
+    refused, unknown, gone = _render_risk(
+        {"key": "risk.summary", "params": {"portfolio": 3}},
+        {"key": "risk.summary", "params": {"estimator": "7"}},
+        {"key": "risk.summary", "params": {"portfolio": 99}})
+    assert refused["kind"] == "error" and "No date on or before" in refused["error"]
+    assert "not a covariance" in unknown["error"]
+    assert "does not exist any more" in gone["error"]
+
+
+def test_a_sheet_whose_fund_has_no_account_asks_for_the_portfolio(risk_desk, monkeypatch):
+    monkeypatch.setattr(fs.portfolios, "list_portfolios", lambda: FUNDS[1:])
+    (block,) = _render_risk({"key": "risk.summary"})
+    assert block["kind"] == "error" and "Choose the portfolio" in block["error"]
+
+
+def test_the_risk_histories_draw_what_is_stored_and_say_what_is_not(risk_desk, monkeypatch):
+    asked = []
+
+    def series(portfolio_id, benchmark, halflife_days=None, date_from=None, date_to=None):
+        asked.append((portfolio_id, benchmark, halflife_days))
+        return [
+            {"date": "2026-10-02", "te": 0.021, "te_zero_vol": 0.019, "beta": None, "vol": None, "vol_bench": None},
+            {"date": "2026-10-09", "te": 0.020, "te_zero_vol": 0.018, "beta": 0.9, "vol": None, "vol_bench": None},
+        ]
+
+    monkeypatch.setattr(fs.risk, "series", series)
+    te, beta, vol = _render_risk({"key": "risk.te_history"}, {"key": "risk.beta_history"},
+                                 {"key": "risk.vol_history"})
+    assert asked[0][0] == 1 and asked[0][2] is None
+    assert [t["name"] for t in te["traces"]] == ["Tracking error", "Short history at zero vol"]
+    assert te["traces"][0]["y"] == pytest.approx([2.1, 2.0]) and te["traces"][1]["dash"] == "dot"
+    assert beta["traces"][0]["x"] == ["2026-10-09"] and beta["rules"][0]["at"] == 1.0
+    assert vol["kind"] == "error" and "not stored for these dates yet" in vol["error"]
+
+    monkeypatch.setattr(fs.risk, "series", lambda *a, **k: [])
+    (empty,) = _render_risk({"key": "risk.te_history"})
+    assert empty["kind"] == "error" and "No stored history" in empty["error"]
+
+
+def test_a_block_that_meets_an_older_schema_says_what_to_run(risk_desk, monkeypatch):
+    import psycopg
+
+    def series(*args, **kwargs):
+        raise psycopg.errors.UndefinedColumn('column "beta" does not exist')
+
+    monkeypatch.setattr(fs.risk, "series", series)
+    (block,) = _render_risk({"key": "risk.beta_history"})
+    assert block["kind"] == "error" and "Crear base.bat" in block["error"]

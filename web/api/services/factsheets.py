@@ -1,8 +1,8 @@
 # web/api/services/factsheets.py
 # ---------------------------------------------------------------------------
 # Factsheets: sheets a team composes from the platform's own tables, charts
-# and figures. For now the catalog covers two modules: SPP Unit Value and
-# Benchmarks.
+# and figures. For now the catalog covers three modules: SPP Unit Value,
+# Benchmarks and Risk.
 #
 # Three parts:
 #
@@ -10,8 +10,8 @@
 #                 key, the module it comes from, what it shows and the
 #                 parameters it takes. A block is a FUNCTION that calls the
 #                 same service the screen calls (spp.windows,
-#                 benchmarks.rolling_alpha...), so a sheet cannot print a
-#                 figure the screen would not.
+#                 benchmarks.rolling_alpha, risk.tracking_error...), so a
+#                 sheet cannot print a figure the screen would not.
 #
 #   The render    render(sheet) runs each block at one control date and one
 #                 fund type and returns it in a few plain shapes - table,
@@ -32,6 +32,11 @@
 #
 # A block that fails (no benchmark for the fund, no data in the window)
 # renders as a block that says why; the rest of the sheet still prints.
+#
+# The sheet is made for a fund TYPE (0 to 3). The Risk blocks read a
+# PORTFOLIO, the fund of the Risk screen's pill: each takes one, and left
+# blank it is the house's own account whose code or name ends in the
+# sheet's fund number, when exactly one does (fund_portfolios).
 # ---------------------------------------------------------------------------
 
 from __future__ import annotations
@@ -41,10 +46,11 @@ import logging
 import re
 
 import pandas as pd
+import psycopg
 from psycopg.types.json import Jsonb
 
 from src.db.connection import get_connection
-from web.api.services import benchmarks, spp
+from web.api.services import benchmarks, portfolios, risk, spp
 
 logger = logging.getLogger(__name__)
 
@@ -123,12 +129,17 @@ def fmt_return(v, unit: str, digits: int = 1) -> str:
     return f"{sign}{abs(x):,.{2 if unit == 'pct' else digits}f}" + ("%" if unit == "pct" else "")
 
 
-def fmt_pct(v, signed: bool = False) -> str:
+def fmt_pct(v, signed: bool = False, digits: int = 2) -> str:
     if v is None or pd.isna(v):
         return "-"
-    x = round(v * 100, 2)
+    x = round(v * 100, digits)
     sign = ("+" if x > 0 else "-" if x < 0 else "") if signed else ("-" if x < 0 else "")
-    return f"{sign}{abs(x):,.2f}%"
+    return f"{sign}{abs(x):,.{digits}f}%"
+
+
+def fmt_plain(v, digits: int = 2) -> str:
+    """A plain number (a beta, a correlation): no sign unless negative."""
+    return "-" if v is None or pd.isna(v) else f"{v:,.{digits}f}"
 
 
 def fmt_ratio(v) -> str:
@@ -215,6 +226,77 @@ def cumulative_alpha(lines: list[dict], house: str) -> list[dict]:
     return out
 
 
+def fund_portfolios(rows: list[dict], fund: int) -> list[dict]:
+    """
+    The house's own accounts that read as one fund type: those whose code
+    or name ends in the fund's number (FONDO3, 'Fondo 3'; not '13').
+    `rows`: portfolios as /api/portfolios lists them. PURE.
+    """
+    ends = re.compile(rf"(?<!\d){int(fund)}$")
+    return [p for p in rows if p.get("portfolio_type") == "own_account"
+            and (ends.search(str(p.get("procode") or "").strip())
+                 or ends.search(str(p.get("display_name") or "").strip()))]
+
+
+# What the Risk screen's "Contributions" selector decomposes: the row field
+# of each view, the field with its share where the service gives one, and
+# the total of the answer the rows sum to.
+RISK_VIEWS = {
+    "active": {"label": "TE · on active weights", "title": "on active weights",
+               "field": "contribution", "share": "share", "total": "te", "of": "tracking error"},
+    "bench": {"label": "TE · versus benchmark", "title": "versus benchmark",
+              "field": "contribution_bench", "share": "share_bench", "total": "te",
+              "of": "tracking error"},
+    "beta": {"label": "Beta", "title": "beta to the benchmark",
+             "field": "beta_contribution", "share": None, "total": "beta", "of": "beta"},
+    "vol": {"label": "Volatility", "title": "fund volatility",
+            "field": "vol_contribution", "share": None, "total": "vol", "of": "volatility"},
+}
+# The covariance estimators of the Risk screen: the half-life in days, or
+# equal weights over the window.
+RISK_ESTIMATORS = {
+    "equal": "Equal weights · 3 years",
+    "126": "EWMA · half-life 126 days",
+    "63": "EWMA · half-life 63 days",
+    "11.2": "EWMA · λ 0.94 (11.2 days)",
+}
+RISK_TOP_DEFAULT = 15
+RISK_TOP_MAX = 60
+
+
+def risk_rows(base: dict, view: str) -> list[dict]:
+    """
+    The rows of one view of the Risk screen, largest contribution first
+    (in absolute size): each row of the answer with the view's own
+    `contribution` and `share`. Versus the benchmark, the NAV the model did
+    not see is a row of its own, so the column still sums to the tracking
+    error. `base`: the answer of risk.tracking_error. PURE.
+    """
+    spec = RISK_VIEWS[view]
+    whole = base.get(spec["total"])
+    out = []
+    for r in base.get("rows") or []:
+        c = r.get(spec["field"]) or 0.0
+        share = (r.get(spec["share"]) or 0.0) if spec["share"] else (c / whole if whole else None)
+        out.append({**r, "contribution": c, "share": share})
+    uncovered = base.get("uncovered_bench") or 0.0
+    if view == "bench" and abs(uncovered) > 1e-9:
+        out.append({"key": "__uncovered", "name": "Uncovered NAV", "kind": "uncovered", "tier": "",
+                    "w_port": 1 - (base.get("w_port_sum") or 0.0), "w_bench": 0.0, "active": None,
+                    "contribution": uncovered,
+                    "share": uncovered / base["te"] if base.get("te") else None})
+    return sorted(out, key=lambda r: abs(r["contribution"]), reverse=True)
+
+
+def risk_coverage(base: dict):
+    """The share of the active weight that sits on names with full
+    history (the screen's Coverage tile); None without active weight. PURE."""
+    rows = base.get("rows") or []
+    gross = sum(abs(r.get("active") or 0.0) for r in rows)
+    full = sum(abs(r.get("active") or 0.0) for r in rows if r.get("tier") == "full")
+    return full / gross if gross else None
+
+
 # ---- The catalog -------------------------------------------------------------
 
 CATALOG: dict[str, dict] = {}
@@ -223,7 +305,8 @@ CATALOG: dict[str, dict] = {}
 def block(key: str, module: str, kind: str, title: str, description: str, params=()):
     """Registers a block of the catalog. `params`: the inputs the editor
     offers, each {"key", "label", "type", "default"}; `type` is one of
-    period, window, months, benchmark, against, text."""
+    period, window, months, benchmark, against, text, portfolio, count,
+    choice (which lists its `options`: [[value, label], ...])."""
     def register(fn):
         CATALOG[key] = {"key": key, "module": module, "kind": kind, "title": title,
                         "description": description, "params": list(params), "fn": fn}
@@ -240,6 +323,14 @@ P_WINDOW = {"key": "window", "label": "Window (days)", "type": "window",
 P_AGAINST = {"key": "against", "label": "Against", "type": "against",
              "default": benchmarks.AGAINST_BENCHMARK}
 P_TEXT = {"key": "text", "label": "Text", "type": "text", "default": ""}
+# The fund of the Risk screen's pill, as its portfolio_id; blank is the
+# sheet's own fund (Context.portfolio).
+P_PORTFOLIO = {"key": "portfolio", "label": "Portfolio", "type": "portfolio", "default": ""}
+P_ESTIMATOR = {"key": "estimator", "label": "Covariance", "type": "choice", "default": "equal",
+               "options": [[k, v] for k, v in RISK_ESTIMATORS.items()]}
+P_RISK_VIEW = {"key": "view", "label": "Contributions", "type": "choice", "default": "active",
+               "options": [[k, v["label"]] for k, v in RISK_VIEWS.items()]}
+P_TOP = {"key": "top", "label": "Lines", "type": "count", "default": RISK_TOP_DEFAULT}
 
 
 def catalog() -> list[dict]:
@@ -260,6 +351,8 @@ class Context:
         self._windows = None
         self._control = None
         self._list = None
+        self._funds = None
+        self._risk = {}
 
     @property
     def house(self) -> str:
@@ -295,6 +388,47 @@ class Context:
             raise BlockError(f"No benchmark with computed levels is assigned to Fund {self.fund}.")
         return found
 
+    def portfolio(self, params: dict) -> dict:
+        """The portfolio a block asks for; without one, the house's own
+        account that reads as the sheet's fund type."""
+        if self._funds is None:
+            self._funds = [p for p in portfolios.list_portfolios()
+                           if p.get("portfolio_type") != "benchmark"]
+        asked = params.get("portfolio")
+        if asked not in (None, ""):
+            try:
+                wanted = int(asked)
+            except (TypeError, ValueError):
+                raise BlockError("The portfolio of this block is not valid: choose it again.") from None
+            found = next((p for p in self._funds if p["portfolio_id"] == wanted), None)
+            if found is None:
+                raise BlockError(f"Portfolio {wanted} does not exist any more: choose it again.")
+            return found
+        found = fund_portfolios(self._funds, self.fund)
+        if len(found) != 1:
+            raise BlockError(
+                f"Choose the portfolio of this block: {'more than one' if found else 'none'} of "
+                f"the registered portfolios reads as Fund {self.fund}.")
+        return found[0]
+
+    def risk(self, params: dict) -> dict:
+        """The ex-ante risk of a portfolio against a benchmark at the
+        control date, as the Risk screen reads it: {"base", "fund",
+        "benchmark", "estimator", "halflife"}. Blocks of one sheet that ask
+        for the same pair and covariance share the answer."""
+        fund, bench = self.portfolio(params), self.benchmark(params)
+        estimator, halflife = _estimator(params)
+        key = (fund["portfolio_id"], bench["procode"], estimator)
+        if key not in self._risk:
+            try:
+                base = risk.tracking_error(fund["portfolio_id"], bench["procode"], self.control,
+                                           halflife_days=halflife)
+            except (LookupError, ValueError) as exc:
+                raise BlockError(str(exc)) from None
+            self._risk[key] = base
+        return {"base": self._risk[key], "fund": fund, "benchmark": bench,
+                "estimator": estimator, "halflife": halflife}
+
     def span(self, params: dict) -> tuple[dt.date, dt.date, str]:
         period = params.get("period") or "YTD"
         start = period_start(period, self.control)
@@ -312,6 +446,25 @@ def _window(params: dict) -> int:
     if not benchmarks.ROLLING_WINDOW_MIN <= n <= benchmarks.ROLLING_WINDOW_MAX:
         raise BlockError(f"The window goes from {benchmarks.ROLLING_WINDOW_MIN} "
                          f"to {benchmarks.ROLLING_WINDOW_MAX} days.")
+    return n
+
+
+def _estimator(params: dict) -> tuple[str, float | None]:
+    """The covariance a block asks for: its key and the half-life in days
+    (None for equal weights)."""
+    key = str(params.get("estimator") or "equal")
+    if key not in RISK_ESTIMATORS:
+        raise BlockError(f"'{key}' is not a covariance of the Risk screen.")
+    return key, (None if key == "equal" else float(key))
+
+
+def _top(params: dict) -> int:
+    try:
+        n = int(params.get("top") or RISK_TOP_DEFAULT)
+    except (TypeError, ValueError):
+        raise BlockError("Lines is a whole number.") from None
+    if not 1 <= n <= RISK_TOP_MAX:
+        raise BlockError(f"Lines goes from 1 to {RISK_TOP_MAX}.")
     return n
 
 
@@ -709,6 +862,244 @@ def bench_alpha_insight(ctx: Context, params: dict) -> dict:
     return {"kind": "text", "text": " ".join(sentence(d) for d in found) + left_out}
 
 
+# ---- Risk --------------------------------------------------------------------
+
+def _risk_view(params: dict) -> str:
+    view = str(params.get("view") or "active")
+    if view not in RISK_VIEWS:
+        raise BlockError(f"'{view}' is not a view of the Risk screen.")
+    return view
+
+
+def _risk_name(fund: dict) -> str:
+    return fund.get("display_name") or fund["procode"]
+
+
+def _risk_subtitle(r: dict, *more) -> str:
+    return " · ".join([f"{_risk_name(r['fund'])} vs {r['benchmark']['display_name']}",
+                       f"weights of {fmt_date(r['base']['as_of'])}",
+                       RISK_ESTIMATORS[r["estimator"]], *more])
+
+
+def _risk_warnings(base: dict) -> str:
+    """What the Risk screen warns about over its figures, as one text."""
+    out = []
+    if base.get("fx_missing"):
+        out.append(f"No FX series for {', '.join(base['fx_missing'])}: that exposure carries "
+                   f"no currency risk.")
+    if base.get("stale"):
+        out.append(f"Stale prices (over half the daily returns are zero): {', '.join(base['stale'])}.")
+    if base.get("w_bench_sum") is not None and abs(base["w_bench_sum"] - 1) > 0.001:
+        out.append(f"Benchmark weights sum to {fmt_pct(base['w_bench_sum'])}; rematerialize it.")
+    return " ".join(out)
+
+
+def _risk_figure(view: str, v, digits: int = 3) -> str:
+    """A contribution or a total of a view: beta is a plain number, the
+    rest annualized percent."""
+    return fmt_plain(v, digits) if view == "beta" else fmt_pct(v, digits=digits)
+
+
+_RISK_PARAMS = [P_PORTFOLIO, P_BENCH, P_ESTIMATOR]
+
+
+@block("risk.summary", "Risk", "stats", "Ex-ante risk",
+       "The fund's ex-ante tracking error against the benchmark at the control date, the same "
+       "with the short-history names at zero volatility, its beta with the split of the "
+       "tracking error it implies, its volatility, coverage and the NAV the model saw.",
+       params=_RISK_PARAMS)
+def risk_summary(ctx: Context, params: dict) -> dict:
+    r = ctx.risk(params)
+    base = r["base"]
+    items = [
+        {"label": "Tracking error", "value": fmt_pct(base.get("te"))},
+        {"label": "Short history at zero vol", "value": fmt_pct(base.get("te_zero_vol"))},
+        {"label": "Beta", "value": fmt_plain(base.get("beta"))},
+        {"label": "TE · beta bet", "value": fmt_pct(base.get("te_beta"))},
+        {"label": "TE · residual", "value": fmt_pct(base.get("te_residual"))},
+        {"label": "Volatility (PEN)", "value": fmt_pct(base.get("vol"))},
+        {"label": "Benchmark volatility", "value": fmt_pct(base.get("vol_bench"))},
+        {"label": "Correlation", "value": fmt_plain(base.get("corr_bench"))},
+        {"label": "Coverage", "value": fmt_pct(risk_coverage(base), digits=1)},
+        {"label": "NAV in model", "value": fmt_pct(base.get("w_port_sum"), digits=1)},
+    ]
+    note = ("Annualized, from the weights of the date against the covariance of daily returns in "
+            "PEN. The squares of the beta bet and the residual add to the tracking error's; "
+            "coverage is the active weight on names with full history.")
+    return {"kind": "stats", "items": items,
+            "subtitle": _risk_subtitle(r, f"{base['n_days']} daily returns"),
+            "note": " ".join(x for x in (note, _risk_warnings(base)) if x)}
+
+
+def _risk_history(ctx: Context, params: dict) -> tuple[list[dict], dict, dict, str, str]:
+    """The stored rolling history of the pair inside the period."""
+    fund, bench = ctx.portfolio(params), ctx.benchmark(params)
+    estimator, halflife = _estimator(params)
+    start, end, period = ctx.span(params)
+    try:
+        rows = risk.series(fund["portfolio_id"], bench["procode"], halflife_days=halflife,
+                           date_from=start, date_to=end)
+    except (LookupError, ValueError) as exc:
+        raise BlockError(str(exc)) from None
+    if not rows:
+        raise BlockError(f"No stored history for {_risk_name(fund)} vs {bench['display_name']} "
+                         f"with this covariance in {period}: compute it in the Risk screen.")
+    subtitle = " · ".join([f"{_risk_name(fund)} vs {bench['display_name']}", RISK_ESTIMATORS[estimator],
+                           f"{period} · {fmt_date(rows[0]['date'])} to {fmt_date(rows[-1]['date'])}"])
+    return rows, fund, bench, subtitle, period
+
+
+def _stored(rows: list[dict], field: str, what: str) -> list[dict]:
+    """The dates that carry a measure: rows stored before its column
+    existed have none until their range is recomputed."""
+    found = [h for h in rows if h.get(field) is not None]
+    if not found:
+        raise BlockError(f"{what} is not stored for these dates yet: compute the history "
+                         f"again in the Risk screen.")
+    return found
+
+
+_RISK_HISTORY_PARAMS = [P_PORTFOLIO, P_BENCH, P_ESTIMATOR, P_PERIOD]
+
+
+@block("risk.te_history", "Risk", "chart", "Ex-ante tracking error history",
+       "The stored history of the fund's ex-ante tracking error against the benchmark - the "
+       "weights of each date, the window ending on it - next to the same figure with the "
+       "short-history names at zero volatility.", params=_RISK_HISTORY_PARAMS)
+def risk_te_history(ctx: Context, params: dict) -> dict:
+    rows, _, _, subtitle, _ = _risk_history(ctx, params)
+    te = _stored(rows, "te", "The tracking error")
+    zero = [h for h in rows if h.get("te_zero_vol") is not None]
+    traces = [_line("Tracking error", [[h["date"], h["te"] * 100] for h in te], True, short="TE")]
+    if zero:
+        traces.append(_line("Short history at zero vol", [[h["date"], h["te_zero_vol"] * 100] for h in zero],
+                            short="Zero vol", dash="dot"))
+    return {"kind": "chart", "subtitle": subtitle, "traces": traces,
+            "y_title": "Tracking error (annualized)", "y_suffix": "%",
+            "note": "The gap between the two lines is what rests on the backfill of short histories."}
+
+
+@block("risk.vol_history", "Risk", "chart", "Ex-ante volatility history",
+       "The stored history of the fund's ex-ante volatility in PEN next to the benchmark's, "
+       "from the same covariance as the tracking error.", params=_RISK_HISTORY_PARAMS)
+def risk_vol_history(ctx: Context, params: dict) -> dict:
+    rows, fund, bench, subtitle, _ = _risk_history(ctx, params)
+    found = _stored(rows, "vol", "Volatility")
+    traces = [_line(_risk_name(fund), [[h["date"], h["vol"] * 100] for h in found], True, short="Fund")]
+    both = [h for h in found if h.get("vol_bench") is not None]
+    if both:
+        traces.append(_line(bench["display_name"], [[h["date"], h["vol_bench"] * 100] for h in both],
+                            benchmark=True, short=short_benchmark(bench.get("fund"))))
+    return {"kind": "chart", "subtitle": subtitle, "traces": traces,
+            "y_title": "Volatility (annualized, PEN)", "y_suffix": "%",
+            "note": "Absolute risk, not against the benchmark. Stale prices understate it."}
+
+
+@block("risk.beta_history", "Risk", "chart", "Ex-ante beta history",
+       "The stored history of the fund's ex-ante beta to the benchmark: 1 moves with the "
+       "benchmark, under 1 moves less.", params=_RISK_HISTORY_PARAMS)
+def risk_beta_history(ctx: Context, params: dict) -> dict:
+    rows, _, _, subtitle, _ = _risk_history(ctx, params)
+    found = _stored(rows, "beta", "Beta")
+    return {"kind": "chart", "subtitle": subtitle,
+            "traces": [_line("Beta", [[h["date"], h["beta"]] for h in found], True, short="Beta")],
+            "y_title": "Beta to the benchmark",
+            "rules": [{"axis": "y", "at": 1.0, "label": "beta 1", "strong": False}]}
+
+
+@block("risk.contributors", "Risk", "chart", "Risk contributors",
+       "The largest contributors to the fund's ex-ante tracking error (on active weights or "
+       "versus the benchmark), to its beta or to its volatility, at the control date.",
+       params=[*_RISK_PARAMS, P_RISK_VIEW, P_TOP])
+def risk_contributors(ctx: Context, params: dict) -> dict:
+    view, top = _risk_view(params), _top(params)
+    r = ctx.risk(params)
+    spec, base = RISK_VIEWS[view], r["base"]
+    rows = risk_rows(base, view)
+    if not rows:
+        raise BlockError("The model saw no asset at this date.")
+    shown = rows[:top]
+    unit = 1 if view == "beta" else 100
+    total = base.get(spec["total"])
+    return {"kind": "chart",
+            "subtitle": _risk_subtitle(r, f"{spec['title']} · total {_risk_figure(view, total)}"),
+            "traces": [{"type": "bar", "name": "Contribution",
+                        "labels": [x["name"] for x in shown],
+                        "values": [x["contribution"] * unit for x in shown],
+                        "texts": [_risk_figure(view, x["contribution"]) for x in shown]}],
+            "x_title": "Beta contribution" if view == "beta" else "Contribution (annualized)",
+            "x_suffix": "" if view == "beta" else "%", "zero": True,
+            "note": f"The {len(shown)} largest of {len(rows)} lines, by absolute size. Over all "
+                    f"of them the contributions sum to the fund's {spec['of']}."}
+
+
+@block("risk.detail", "Risk", "table", "Risk detail",
+       "The detail table of the Risk screen for one view - weights of the fund and of the "
+       "benchmark, the active weight, what the view measures per asset and its contribution - "
+       "for the largest contributors, with the rest in one line and the total.",
+       params=[*_RISK_PARAMS, P_RISK_VIEW, P_TOP])
+def risk_detail(ctx: Context, params: dict) -> dict:
+    view, top = _risk_view(params), _top(params)
+    r = ctx.risk(params)
+    spec, base = RISK_VIEWS[view], r["base"]
+    rows = risk_rows(base, view)
+    if not rows:
+        raise BlockError("The model saw no asset at this date.")
+    extra = {"bench": [("Asset TE", lambda x: fmt_pct(x.get("asset_te"))),
+                       ("Standalone TE", lambda x: fmt_pct(x.get("standalone"), digits=3)),
+                       ("Corr", lambda x: fmt_plain(x.get("corr")))],
+             "beta": [("Asset beta", lambda x: fmt_plain(x.get("beta_bench")))],
+             "vol": [("Asset vol", lambda x: fmt_pct(x.get("asset_vol"))),
+                     ("Standalone vol", lambda x: fmt_pct(x.get("vol_standalone"), digits=3))],
+             }.get(view, [])
+    columns = ([{"label": "Asset", "align": "left", "wide": True}, {"label": "Kind", "align": "left"},
+                {"label": "History", "align": "left"}, {"label": "Fund"}, {"label": "Bench"},
+                {"label": "Active"}] + [{"label": label} for label, _ in extra]
+               + [{"label": {"beta": "Beta contribution", "vol": "Vol contribution"}.get(view, "Contribution")},
+                  {"label": f"Share of {'TE' if spec['total'] == 'te' else spec['of']}"}])
+
+    def line(cells: list, bold: bool = False) -> dict:
+        return {"cells": cells, "tones": [None] * len(columns), "bold": bold}
+
+    def cells_of(x: dict) -> list:
+        return ([x["name"], x.get("kind") or "", x.get("tier") or "", fmt_pct(x.get("w_port")),
+                 fmt_pct(x.get("w_bench")), fmt_pct(x.get("active"), signed=True)]
+                + [fn(x) for _, fn in extra]
+                + [_risk_figure(view, x["contribution"]), fmt_pct(x.get("share"), digits=1)])
+
+    def total_of(items: list[dict], field: str):
+        found = [x[field] for x in items if x.get(field) is not None]
+        return sum(found) if found else None
+
+    out = [line(cells_of(x)) for x in rows[:top]]
+    rest = rows[top:]
+    if rest:
+        out.append(line(
+            [f"Other ({len(rest)} lines)", "", "", fmt_pct(total_of(rest, "w_port")),
+             fmt_pct(total_of(rest, "w_bench")), fmt_pct(total_of(rest, "active"), signed=True)]
+            + [""] * len(extra)
+            + [_risk_figure(view, total_of(rest, "contribution")),
+               fmt_pct(total_of(rest, "share"), digits=1)]))
+    total = base.get(spec["total"])
+    out.append(line(["Total", "", "", "", "", ""] + [""] * len(extra)
+                    + [_risk_figure(view, total), "-" if total is None else fmt_pct(1.0, digits=1)],
+                    bold=True))
+    notes = {
+        "active": "Contributions on active weights: benchmark legs are rows of their own.",
+        "bench": "Each holding against the whole benchmark. Asset TE: tracking error of 100% in "
+                 "the asset. Standalone TE: weight × asset TE. Contribution = standalone × "
+                 "correlation with the fund's active return, signed by the weight.",
+        "beta": "Asset beta: sensitivity of the asset's PEN return to the benchmark's. Beta "
+                "contribution = fund weight × asset beta.",
+        "vol": "Absolute risk of the fund in PEN. Asset vol: volatility of 100% in the asset. "
+               "Standalone vol: weight × asset vol. Stale prices understate these numbers.",
+    }
+    return {"kind": "table", "columns": columns, "rows": out,
+            "subtitle": _risk_subtitle(r, spec["title"]),
+            "note": f"{notes[view]} The contribution column sums to the fund's {spec['of']}; "
+                    f"lines ordered by the absolute size of their contribution."}
+
+
 # ---- Text --------------------------------------------------------------------
 
 @block("text.heading", "Text", "heading", "Section heading",
@@ -753,6 +1144,14 @@ def render(sheet: dict) -> dict:
             out.append({**base, **spec["fn"](ctx, item.get("params") or {})})
         except BlockError as exc:
             out.append({**base, "kind": "error", "error": str(exc)})
+        except (psycopg.errors.UndefinedColumn, psycopg.errors.UndefinedTable) as exc:
+            # The code was updated and the schema was not (a block reads a
+            # column a newer version added): say what to run, as the API does.
+            logger.error(f"factsheet block {item.get('key')}: schema behind the code - {exc}")
+            out.append({**base, "kind": "error",
+                        "error": "The database is behind this version of the code. Run "
+                                 "scripts\\Crear base.bat - it only adds what is missing and "
+                                 "deletes nothing - then try again."})
         except Exception as exc:                      # one block never takes the sheet with it
             logger.exception(f"factsheet block {item.get('key')} failed")
             out.append({**base, "kind": "error", "error": f"This block could not be computed ({exc})."})

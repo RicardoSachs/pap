@@ -1,7 +1,7 @@
 // web/apps/dashboards/app/factsheets/page.js
 // ---------------------------------------------------------------------------
 // Factsheets · Builder: a team composes a sheet from the catalog of blocks
-// (for now, those of SPP Unit Value and Benchmarks, plus free text), sees
+// (for now, those of SPP Unit Value, Benchmarks and Risk, plus free text), sees
 // it computed at a fund type and a control date, saves it as a template and
 // downloads it as a PDF.
 //
@@ -33,7 +33,7 @@ let nextId = 1;
 const withIds = (blocks) => (blocks || []).map((b) => ({ ...b, params: { ...(b.params || {}) }, id: nextId++ }));
 
 // One parameter of a block, by the type the catalog declares.
-function ParamInput({ spec, value, onChange, periods, benchmarks, rivals }) {
+function ParamInput({ spec, value, onChange, periods, benchmarks, rivals, portfolios }) {
   const id = `${spec.key}-${useRef(nextId++).current}`;
   const shown = value ?? spec.default ?? '';
   let input;
@@ -51,6 +51,24 @@ function ParamInput({ spec, value, onChange, periods, benchmarks, rivals }) {
           <option key={b.procode} value={b.procode}>
             {b.display_name}{b.fund != null ? ` · F${b.fund}` : ''}</option>
         ))}
+      </select>
+    );
+  } else if (spec.type === 'portfolio') {
+    // The fund of the Risk screen's pill; blank lets the sheet's fund type
+    // find its own account.
+    input = (
+      <select id={id} className="select" value={shown}
+        onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}>
+        <option value="">The sheet's fund</option>
+        {portfolios.map((p) => (
+          <option key={p.portfolio_id} value={p.portfolio_id}>{p.display_name || p.procode}</option>
+        ))}
+      </select>
+    );
+  } else if (spec.type === 'choice') {
+    input = (
+      <select id={id} className="select" value={shown} onChange={(e) => onChange(e.target.value)}>
+        {(spec.options || []).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
       </select>
     );
   } else if (spec.type === 'against') {
@@ -89,6 +107,7 @@ export default function FactsheetsPage() {
   const [periods, setPeriods] = useState([]);
   const [cfg, setCfg] = useState(null);
   const [benchmarks, setBenchmarks] = useState([]);
+  const [portfolios, setPortfolios] = useState([]);
   const [templates, setTemplates] = useState([]);
   const [sheet, setSheet] = useState(EMPTY);
   const [date, setDate] = useState('');
@@ -109,6 +128,10 @@ export default function FactsheetsPage() {
       .catch(() => setCatalog([]));
     apiGet('/api/spp/config').then(setCfg).catch(() => {});
     apiGet('/api/benchmarks').then((j) => setBenchmarks(j.benchmarks || [])).catch(() => {});
+    // The funds a Risk block can read: every portfolio that is not an index.
+    apiGet('/api/portfolios')
+      .then((rows) => setPortfolios((rows || []).filter((p) => p.portfolio_type !== 'benchmark')))
+      .catch(() => {});
     loadTemplates();
   }, []);
 
@@ -326,7 +349,7 @@ export default function FactsheetsPage() {
                     <div className="controls fs-item-params">
                       {spec.params.map((p) => (
                         <ParamInput key={p.key} spec={p} value={b.params[p.key]} periods={periods}
-                          benchmarks={benchmarks} rivals={rivals}
+                          benchmarks={benchmarks} rivals={rivals} portfolios={portfolios}
                           onChange={(v) => editBlock(b.id, { params: { ...b.params, [p.key]: v } })} />
                       ))}
                     </div>

@@ -24,7 +24,9 @@
 # Prints the tracking error, the same number with the short-history
 # names at zero volatility, coverage by tier, the largest contributors
 # on active weights and versus the benchmark (excess returns: asset
-# TE, standalone TE, correlation), and every name that is not on full
+# TE, standalone TE, correlation), the beta to the benchmark with its
+# contributors and the TE split it implies, the fund's absolute
+# volatility with its contributors, and every name that is not on full
 # history. Nothing is stored.
 # Inputs runbook: docs/TRACKING_ERROR_INPUTS.md.
 # ---------------------------------------------------------------
@@ -80,10 +82,12 @@ def main() -> None:
                           freq=args.freq, window_days=args.window_days,
                           halflife_days=args.halflife_days)
         print(f"\n{args.portfolio} vs {args.benchmark} | {args.freq} | {len(rows)} dates stored")
-        print(f"{'date':<12}{'TE':>9}{'zero-vol':>10}{'coverage':>10}{'assets':>8}")
+        print(f"{'date':<12}{'TE':>9}{'zero-vol':>10}{'beta':>8}{'vol':>9}{'vol bench':>11}"
+              f"{'coverage':>10}{'assets':>8}")
         for r in rows:
             coverage = "" if r["coverage"] is None else f"{r['coverage']:.1%}"
             print(f"{r['date']!s:<12}{r['te']:>9.3%}{r['te_zero_vol']:>10.3%}"
+                  f"{r['beta']:>8.3f}{r['vol']:>9.3%}{r['vol_bench']:>11.3%}"
                   f"{coverage:>10}{r['n_assets']:>8}")
         return
 
@@ -96,6 +100,12 @@ def main() -> None:
           f"{res['currency']} | {res['n_days']} daily returns")
     print(f"Tracking error (annualised)       {res['te']:.4%}")
     print(f"  short-history names at zero vol {res['te_zero_vol']:.4%}")
+    print(f"Beta to the benchmark             {res['beta']:.4f}")
+    print(f"  TE from the beta bet {res['te_beta']:.4%}, residual {res['te_residual']:.4%} "
+          f"(squares add to TE; benchmark volatility {res['bench_vol']:.4%})")
+    corr = "n/a" if res["corr_bench"] is None else f"{res['corr_bench']:.3f}"
+    print(f"Volatility ({res['currency']})                  {res['vol']:.4%} "
+          f"(benchmark {res['bench_vol']:.4%}, correlation {corr})")
     print(f"Weight sums: portfolio {res['w_port_sum']:.4f}, benchmark {res['w_bench_sum']:.4f}")
 
     print("\nCoverage by tier")
@@ -119,6 +129,16 @@ def main() -> None:
     print(top.head(args.top)[vs_cols].to_string(index=False, float_format=fmt))
     print(f"Sum {detail['contribution_vs_bench'].sum():.4%} + uncovered NAV "
           f"{res['uncovered_vs_bench']:.4%} = TE {res['te']:.4%}")
+
+    beta_cols = ["name", "w_port", "beta_bench", "beta_contribution"]
+    top = detail.reindex(detail["beta_contribution"].abs().sort_values(ascending=False).index)
+    print(f"\nTop {args.top} contributors to beta (sum = {detail['beta_contribution'].sum():.4f})")
+    print(top.head(args.top)[beta_cols].to_string(index=False, float_format=fmt))
+
+    vol_cols = ["name", "w_port", "asset_vol", "vol_standalone", "vol_contribution"]
+    top = detail.reindex(detail["vol_contribution"].abs().sort_values(ascending=False).index)
+    print(f"\nTop {args.top} contributors to volatility (sum = {detail['vol_contribution'].sum():.4%})")
+    print(top.head(args.top)[vol_cols].to_string(index=False, float_format=fmt))
 
     partial = detail[(detail["tier"] != "full") & (detail["active"] != 0)]
     if not partial.empty:
@@ -146,7 +166,10 @@ def _dump(res: dict, out: Path) -> None:
     asset keys (entity_id, or CCY_<code>); detail.csv maps key -> name.
       detail.csv           weights, tier, n_obs, n_filled, beta, s2, contribution,
                            and versus benchmark: asset_te, standalone, corr,
-                           contribution_vs_bench
+                           contribution_vs_bench; beta to the benchmark:
+                           beta_bench, beta_contribution (`beta` is the
+                           backfill's, to the bucket); absolute volatility:
+                           asset_vol, vol_standalone, vol_contribution
       prices.csv           local-currency prices read (PX_LAST back-adjusted)
       fx.csv               FX levels, PEN per unit
       returns_real.csv     daily log returns in PEN before the backfill (blank = missing)

@@ -148,6 +148,13 @@ def tracking_error(
             "corr": _num(r["corr"]),
             "contribution_bench": _num(r["contribution_vs_bench"]),
             "share_bench": _num(r["contribution_vs_bench"] / total) if total else None,
+            # beta to the benchmark; "beta" above is the backfill's, to the bucket
+            "beta_bench": _num(r["beta_bench"]),
+            "beta_contribution": _num(r["beta_contribution"]),
+            # absolute volatility of the fund
+            "asset_vol": _num(r["asset_vol"]),
+            "vol_standalone": _num(r["vol_standalone"]),
+            "vol_contribution": _num(r["vol_contribution"]),
         })
     names = detail["name"]
     return {
@@ -160,6 +167,14 @@ def tracking_error(
         "n_days": res["n_days"],
         "te": _num(total),
         "te_zero_vol": _num(res["te_zero_vol"]),
+        # beta_contribution over the rows == beta; te^2 == te_beta^2 + te_residual^2
+        "beta": _num(res["beta"]),
+        "te_beta": _num(res["te_beta"]),
+        "te_residual": _num(res["te_residual"]),
+        # vol_contribution over the rows == vol
+        "vol": _num(res["vol"]),
+        "vol_bench": _num(res["bench_vol"]),
+        "corr_bench": None if res["corr_bench"] is None else _num(res["corr_bench"]),
         # contribution_bench over the rows + this == te
         "uncovered_bench": _num(res["uncovered_vs_bench"]),
         "w_port_sum": _num(res["w_port_sum"]),
@@ -187,6 +202,7 @@ def series(
                                    window_days, halflife_days or 0, date_from, date_to)
     return [{"date": r["date"].isoformat(), "te": _num(r["te"]),
              "te_zero_vol": _num(r["te_zero_vol"]),
+             **{f: None if r[f] is None else _num(r[f]) for f in ("beta", "vol", "vol_bench")},
              "coverage": None if r["coverage"] is None else _num(r["coverage"]),
              "n_assets": r["n_assets"]} for r in rows]
 

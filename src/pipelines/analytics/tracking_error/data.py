@@ -354,14 +354,18 @@ def common_dates(conn, port: dict, benchmark_id: int,
 UPSERT_TE = """
     INSERT INTO fact_tracking_error
         (portfolio_id, benchmark_portfolio_id, date, window_days, halflife_days,
-         te, te_zero_vol, coverage, w_port_sum, n_assets)
+         te, te_zero_vol, beta, vol, vol_bench, coverage, w_port_sum, n_assets)
     VALUES (%(portfolio_id)s, %(benchmark_portfolio_id)s, %(date)s, %(window_days)s,
-            %(halflife_days)s, %(te)s, %(te_zero_vol)s, %(coverage)s,
+            %(halflife_days)s, %(te)s, %(te_zero_vol)s, %(beta)s, %(vol)s,
+            %(vol_bench)s, %(coverage)s,
             %(w_port_sum)s, %(n_assets)s)
     ON CONFLICT (portfolio_id, benchmark_portfolio_id, date, window_days, halflife_days)
     DO UPDATE SET
         te = EXCLUDED.te,
         te_zero_vol = EXCLUDED.te_zero_vol,
+        beta = EXCLUDED.beta,
+        vol = EXCLUDED.vol,
+        vol_bench = EXCLUDED.vol_bench,
         coverage = EXCLUDED.coverage,
         w_port_sum = EXCLUDED.w_port_sum,
         n_assets = EXCLUDED.n_assets,
@@ -384,7 +388,7 @@ def read_series(conn, portfolio_id: int, benchmark_id: int, window_days: int,
     cur = conn.cursor()
     cur.execute(
         """
-        SELECT date, te, te_zero_vol, coverage, w_port_sum, n_assets
+        SELECT date, te, te_zero_vol, beta, vol, vol_bench, coverage, w_port_sum, n_assets
         FROM fact_tracking_error
         WHERE portfolio_id = %(pid)s AND benchmark_portfolio_id = %(bid)s
           AND window_days = %(window)s AND halflife_days = %(halflife)s

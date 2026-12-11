@@ -13,6 +13,8 @@
 #   versus_benchmark  the same TE read per holding against the whole
 #                   benchmark: excess-return (alpha) risk, standalone
 #                   TE, correlation and contributions
+#   beta            beta of each asset and of the fund to the benchmark
+#   volatility      absolute volatility of the fund and its contributions
 #
 # Tiers (backfill_short), by real observations in the window:
 #   full       >= MIN_FULL; member of its bucket's return. Any missing
@@ -190,6 +192,53 @@ def versus_benchmark(port: pd.Series, bench: pd.Series,
         "asset_te": asset_te, "standalone": np.abs(p) * asset_te,
         "corr": corr, "contribution_vs_bench": contribution}, index=cov.index)
     return frame, uncovered
+
+
+def beta(port: pd.Series, bench: pd.Series,
+         cov: pd.DataFrame) -> tuple[pd.DataFrame, float, float]:
+    """
+    Ex-ante beta to the benchmark, from the same covariance. Per asset:
+
+      beta_bench         cov(r_i, r_bench) / var(r_bench). Not the `beta`
+                         of backfill_short, which is to the asset's bucket.
+      beta_contribution  port_i * beta_bench; sums to the fund's beta.
+                         Weight the model did not see counts as beta 0.
+
+    Returns (frame, fund beta, benchmark volatility). The active return
+    regressed on the benchmark has slope beta - 1, so
+    TE^2 = ((beta - 1) * benchmark volatility)^2 + residual^2.
+    """
+    p = port.reindex(cov.index).fillna(0.0).to_numpy(dtype=float)
+    b = bench.reindex(cov.index).fillna(0.0).to_numpy(dtype=float)
+    sb = cov.to_numpy() @ b
+    var_b = float(b @ sb)
+    asset = sb / var_b if var_b > 0 else np.zeros_like(sb)
+    frame = pd.DataFrame({"beta_bench": asset, "beta_contribution": p * asset},
+                         index=cov.index)
+    return frame, float(p @ asset), float(np.sqrt(max(var_b, 0.0)))
+
+
+def volatility(port: pd.Series, cov: pd.DataFrame) -> tuple[pd.DataFrame, float]:
+    """
+    Absolute risk of the fund, sqrt(port' S port), from the same
+    covariance. Per asset:
+
+      asset_vol         volatility of 100% in the asset
+      vol_standalone    |port_i| * asset_vol: the position alone
+      vol_contribution  port_i * (S port)_i / fund volatility; sums to it
+
+    Returns (frame, fund volatility). Weight the model did not see has
+    no volatility.
+    """
+    p = port.reindex(cov.index).fillna(0.0).to_numpy(dtype=float)
+    s = cov.to_numpy()
+    sp = s @ p
+    vol = float(np.sqrt(max(p @ sp, 0.0)))
+    asset = np.sqrt(np.clip(np.diag(s), 0.0, None))
+    frame = pd.DataFrame({
+        "asset_vol": asset, "vol_standalone": np.abs(p) * asset,
+        "vol_contribution": p * sp / vol if vol > 0 else np.zeros_like(p)}, index=cov.index)
+    return frame, vol
 
 
 def stale(returns: pd.DataFrame, zero_share: float = STALE_ZERO_SHARE) -> list:

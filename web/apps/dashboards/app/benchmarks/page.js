@@ -709,9 +709,8 @@ export default function BenchmarksPanelPage() {
                   ))}</tr></thead>
                 <tbody>
                   {win.rows.map((r) => {
-                    // The excess in whole basis points, as the relative
-                    // table of the SPP tablero.
-                    const digits = r.kind === 'excess' ? 0 : 1;
+                    // Returns and the excess in whole basis points, as the
+                    // tables of the SPP tablero.
                     // The risk rows carry their own unit: a tracking error
                     // is a percent in every column, an information ratio a
                     // plain number.
@@ -723,11 +722,11 @@ export default function BenchmarksPanelPage() {
                         <td className="bm-name">{r.label}</td>
                         {winCols.map((c) => {
                           const v = r.values[c[0]];
-                          const tone = plain ? '' : sign(risky ? +v?.toFixed(2) : shownValue(v, c[2], digits));
+                          const tone = plain ? '' : sign(risky ? +v?.toFixed(2) : shownValue(v, c[2]));
                           const cls = v == null ? 'num dim' : `num ${tone}`;
                           const text = r.kind === 'te' ? fmtPct(v) : r.kind === 'ir' ? fmtRatio(v)
                             : r.kind === 'beta' ? fmtPlain(v)
-                              : fmtReturn(v, c[2], 'valor_cuota', digits);
+                              : fmtReturn(v, c[2]);
                           return (
                             <td key={c[0]} className={cls + (unitBreak.has(c[0]) ? ' bm-unit-break' : '')}>{text}</td>
                           );

@@ -129,9 +129,10 @@ export function todayLocal() {
 
 // Value as displayed, already rounded. Sign and color derive from THIS
 // number, not the raw one - otherwise -0.4 bps prints as "-0 bps".
-// `bpsDigits` is how many decimals a basis-point figure keeps (one by
-// default; the relative table asks for none).
-export function shownValue(v, unit, bpsDigits = 1) {
+// `bpsDigits` is how many decimals a basis-point figure keeps: none in the
+// return tables - a tenth of a basis point is noise, and the decimal only
+// widened the columns.
+export function shownValue(v, unit, bpsDigits = 0) {
   if (v == null) return null;
   if (unit === 'pct') return +(v * 100).toFixed(2);
   if (unit === 'level') return v;
@@ -140,7 +141,7 @@ export function shownValue(v, unit, bpsDigits = 1) {
 
 // A window without enough history (a 10A on a fund born in 2016) is a plain
 // dash, not a figure.
-export function fmtReturn(v, unit, metric = 'valor_cuota', bpsDigits = 1) {
+export function fmtReturn(v, unit, metric = 'valor_cuota', bpsDigits = 0) {
   const x = shownValue(v, unit, bpsDigits);
   if (x == null) return '-';
   if (unit === 'level') return fmtMetric(x, metric, metric !== 'valor_cuota');

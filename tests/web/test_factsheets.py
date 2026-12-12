@@ -28,16 +28,19 @@ def test_periods_start_at_the_prior_close_or_whole_months_back():
 
 
 def test_figures_are_formatted_as_the_tables_print_them():
-    assert fs.fmt_return(0.00123, "bps") == "+12.3"
-    assert fs.fmt_return(-0.00123, "bps", 0) == "-12"
+    # Basis points are whole: a decimal is asked for, never the default.
+    assert fs.fmt_return(0.00123, "bps") == "+12"
+    assert fs.fmt_return(-0.00123, "bps") == "-12"
+    assert fs.fmt_return(0.00123, "bps", 1) == "+12.3"
     assert fs.fmt_return(0.1234, "pct") == "+12.34%"
     assert fs.fmt_return(None, "pct") == "-"
-    assert fs.fmt_return(0.000001, "bps") == "0.0"
+    assert fs.fmt_return(0.00004, "bps") == "0" and fs.fmt_return(-0.00004, "bps") == "0"
     assert fs.fmt_pct(0.1345) == "13.45%" and fs.fmt_pct(-0.0515, signed=True) == "-5.15%"
     assert fs.fmt_ratio(1.2) == "+1.20" and fs.fmt_sigma(-1.372) == "-1.37σ"
     assert fs.fmt_date("2026-11-26") == "26/11/2026"
     assert fs.tone(0.00123) == "pos" and fs.tone(-0.5, 1, 2) == "neg"
-    assert fs.tone(0.000001) is None and fs.tone(None) is None
+    # Judged on the printed figure: 0.4 bps prints as 0 and takes no color.
+    assert fs.tone(0.00004) is None and fs.tone(-0.00004) is None and fs.tone(None) is None
 
 
 def test_lines_are_rebased_on_the_first_date_all_of_them_have():
@@ -153,7 +156,11 @@ WINDOWS = {
         {"afp": "Index", "fund": 2, "benchmark": True, "values": {"d0": None, "ytd": 0.04}},
         {"afp": "HOUSE", "fund": 3, "values": {"d0": 0.5, "ytd": 0.5}},
     ],
-    "relative": [],
+    "relative": [
+        {"afp": "HOUSE", "fund": 2, "absolute": True, "values": {"d0": 0.0012, "ytd": 0.061}},
+        {"afp": "OTHER", "fund": 2, "values": {"d0": 0.00144, "ytd": 0.011}},
+        {"afp": "Index", "fund": 2, "benchmark": True, "values": {"d0": -0.00006, "ytd": 0.021}},
+    ],
 }
 
 
@@ -180,9 +187,9 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     assert (missing["width"], missing["height"]) == ("full", "normal")
     assert [c["label"] for c in table["columns"]] == ["", "26/11", "YTD"]     # no level column
     assert [r["cells"][0] for r in table["rows"]] == ["HOUSE", "OTHER", "Index"]
-    assert table["rows"][0] == {"cells": ["HOUSE", "+12.0", "+6.10%"],
+    assert table["rows"][0] == {"cells": ["HOUSE", "+12", "+6.10%"],
                                 "tones": [None, "pos", "pos"], "bold": True}
-    assert table["rows"][1]["cells"][1] == "-2.0" and table["rows"][1]["tones"][1] == "neg"
+    assert table["rows"][1]["cells"][1] == "-2" and table["rows"][1]["tones"][1] == "neg"
     assert table["rows"][2]["cells"][1] == "-"
 
     assert missing["kind"] == "error" and "No benchmark" in missing["error"]
@@ -191,6 +198,28 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     assert empty["kind"] == "error"
     assert heading == {"key": "text.heading", "title": "Section heading", "kind": "heading",
                        "text": "Risk", "width": "full", "height": "normal"}
+
+
+def test_the_relative_table_can_leave_the_benchmarks_out(no_database):
+    def relative(params):
+        return fs.render({"fund": 2, "blocks": [
+            {"key": "spp.returns_relative", "params": params}]})["blocks"][0]
+
+    table = relative({})
+    assert [r["cells"] for r in table["rows"]] == [
+        ["HOUSE", "+12", "+6.10%"], ["vs OTHER", "+14", "+1.10%"], ["vs Index", "-1", "+2.10%"]]
+    assert relative({"benchmark_rows": "show"})["rows"] == table["rows"]
+
+    hidden = relative({"benchmark_rows": "hide"})
+    assert [r["cells"][0] for r in hidden["rows"]] == ["HOUSE", "vs OTHER"]
+    assert hidden["columns"] == table["columns"]
+
+    bad = relative({"benchmark_rows": "maybe"})
+    assert bad["kind"] == "error" and "Show or Hide" in bad["error"]
+    # The template keeps the choice as the plain value it is.
+    t = fs.validate_template({"name": "A", "blocks": [
+        {"key": "spp.returns_relative", "params": {"benchmark_rows": "hide"}}]})
+    assert t["blocks"][0]["params"] == {"benchmark_rows": "hide"}
 
 
 def test_a_period_starts_at_the_close_the_return_tables_use_as_base(no_database, monkeypatch):

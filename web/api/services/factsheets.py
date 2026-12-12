@@ -119,8 +119,8 @@ def period_start(period: str, control: dt.date) -> dt.date:
     raise BlockError(f"Unknown period '{period}'.")
 
 
-def fmt_return(v, unit: str, digits: int = 1) -> str:
-    """A return as the tables print it: basis points without suffix,
+def fmt_return(v, unit: str, digits: int = 0) -> str:
+    """A return as the tables print it: whole basis points without suffix,
     percent with two decimals, both signed."""
     if v is None or pd.isna(v):
         return "-"
@@ -157,7 +157,7 @@ def fmt_date(d) -> str:
     return pd.Timestamp(str(d)).date().strftime("%d/%m/%Y")
 
 
-def tone(v, scale: float = 10000, digits: int = 1):
+def tone(v, scale: float = 10000, digits: int = 0):
     """'pos' / 'neg' / None for a figure, judged on what is printed: a
     return that rounds to zero carries no color."""
     if v is None or pd.isna(v):
@@ -331,6 +331,10 @@ P_ESTIMATOR = {"key": "estimator", "label": "Covariance", "type": "choice", "def
 P_RISK_VIEW = {"key": "view", "label": "Contributions", "type": "choice", "default": "active",
                "options": [[k, v["label"]] for k, v in RISK_VIEWS.items()]}
 P_TOP = {"key": "top", "label": "Lines", "type": "count", "default": RISK_TOP_DEFAULT}
+# The Show / Hide of the SPP screen's return tables: whether the benchmarks
+# assigned to the fund are rows of the table.
+P_BENCH_ROWS = {"key": "benchmark_rows", "label": "Benchmarks", "type": "choice", "default": "show",
+                "options": [["show", "Show"], ["hide", "Hide"]]}
 
 
 def catalog() -> list[dict]:
@@ -481,10 +485,11 @@ def _house_first(rows: list[dict], house: str) -> list[dict]:
 
 # ---- SPP unit value ----------------------------------------------------------
 
-def _returns_table(ctx: Context, rows: list[dict], label_of) -> dict:
+def _returns_table(ctx: Context, rows: list[dict], label_of, benchmarks: bool = True) -> dict:
     w = ctx.windows()
     cols = [c for c in w["return_columns"] if c[2] != "level"]
-    rows = _house_first([r for r in rows if r["fund"] == ctx.fund], ctx.house)
+    rows = _house_first([r for r in rows if r["fund"] == ctx.fund
+                         and (benchmarks or not r.get("benchmark"))], ctx.house)
     if not rows:
         raise BlockError(f"No unit value series for Fund {ctx.fund}.")
     return {
@@ -492,9 +497,9 @@ def _returns_table(ctx: Context, rows: list[dict], label_of) -> dict:
         "columns": [{"label": "", "align": "left"}] + [{"label": c[1]} for c in cols],
         "rows": [{"cells": [label_of(r)] + [fmt_return(r["values"].get(c[0]), c[2]) for c in cols],
                   "tones": [None] + [tone(r["values"].get(c[0]), 100 if c[2] == "pct" else 10000,
-                                          2 if c[2] == "pct" else 1) for c in cols],
+                                          2 if c[2] == "pct" else 0) for c in cols],
                   "bold": r["afp"] == ctx.house} for r in rows],
-        "note": "Newest on the left. Up to 6M in basis points; from YTD on in percent; "
+        "note": "Newest on the left. Up to 6M in whole basis points; from YTD on in percent; "
                 "3Y, 5Y and 10Y annualized. The daily columns are that day's move.",
     }
 
@@ -510,11 +515,16 @@ def spp_returns_absolute(ctx: Context, params: dict) -> dict:
 
 @block("spp.returns_relative", "SPP Unit Value", "table", "Relative returns",
        "The house fund's return and its difference against each competitor and each "
-       "assigned benchmark, over the standard windows.")
+       "assigned benchmark, over the standard windows. The benchmarks can be left out.",
+       params=[P_BENCH_ROWS])
 def spp_returns_relative(ctx: Context, params: dict) -> dict:
+    shown = str(params.get("benchmark_rows") or "show")
+    if shown not in ("show", "hide"):
+        raise BlockError("Benchmarks is Show or Hide.")
     out = _returns_table(
         ctx, ctx.windows()["relative"],
-        lambda r: r["afp"] if r.get("absolute") else f"vs {r['afp']}")
+        lambda r: r["afp"] if r.get("absolute") else f"vs {r['afp']}",
+        benchmarks=shown == "show")
     out["subtitle"] = f"Fund {ctx.fund} · {ctx.house} (absolute) and {ctx.house} minus each one"
     return out
 
@@ -610,9 +620,7 @@ def bench_windows(ctx: Context, params: dict) -> dict:
             return fmt_ratio(v), tone(v, 1, 2)
         if r["kind"] == "beta":
             return ("-" if v is None else f"{v:,.2f}"), None
-        digits = 0 if r["kind"] == "excess" else 1
-        return (fmt_return(v, c[2], digits),
-                tone(v, 100 if c[2] == "pct" else 10000, 2 if c[2] == "pct" else digits))
+        return fmt_return(v, c[2]), tone(v, 100 if c[2] == "pct" else 10000, 2 if c[2] == "pct" else 0)
 
     rows = []
     for r in w["rows"]:
@@ -622,7 +630,7 @@ def bench_windows(ctx: Context, params: dict) -> dict:
     return {"kind": "table", "subtitle": f"{b['display_name']} · control {fmt_date(w['control'])}",
             "columns": [{"label": "", "align": "left"}] + [{"label": c[1]} for c in cols],
             "rows": rows,
-            "note": "Up to 6M in basis points; from YTD on in percent. Tracking error is annualized, "
+            "note": "Up to 6M in whole basis points; from YTD on in percent. Tracking error is annualized, "
                     "in percent in every column, from the daily returns inside each window; beta is "
                     "the slope of the fund's daily returns on the index's. A window is empty when "
                     "the fund or the index has no data by its base date."}

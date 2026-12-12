@@ -454,7 +454,7 @@ export default function SppPanelPage() {
   const hasBenchmarks = (win?.absolute || []).some((r) => r.benchmark);
   const visibleRows = (rows) => (rows || []).filter((r) => showBench || !r.benchmark);
 
-  function WindowsTable({ cols, rows, withUnit, order, bpsDigits = 1 }) {
+  function WindowsTable({ cols, rows, withUnit, order }) {
     // One block per FUND and inside it one row per AFP: the desk's question
     // is "in fund 2, how are we doing against each one", and so the four
     // answers stay together. The fund goes in a column on the left, one
@@ -508,10 +508,10 @@ export default function SppPanelPage() {
                     {cols.map((c) => {
                       const unit = withUnit ? c[2] : 'level';
                       const v = r.values[c[0]];
-                      const cls = unit === 'level' ? 'num' : `num ${sign(shownValue(v, unit, bpsDigits))}`;
+                      const cls = unit === 'level' ? 'num' : `num ${sign(shownValue(v, unit))}`;
                       return (
                         <td key={c[0]} className={(v == null ? 'num dim' : cls) + breakClass(c[0])}>
-                          {fmtReturn(v, unit, metric, bpsDigits)}</td>
+                          {fmtReturn(v, unit, metric)}</td>
                       );
                     })}
                   </tr>
@@ -792,10 +792,10 @@ export default function SppPanelPage() {
           <>
             <details className="spp-collapsible" open>
               <summary>Relative performance · {house} vs each competitor{hasBenchmarks && showBench ? ' and its benchmarks' : ''}</summary>
-              {/* Differences in whole basis points: a tenth of a point between
-                  two AFPs is noise, and the decimal only widened the columns. */}
+              {/* Both tables print whole basis points: a tenth of a point is
+                  noise, and the decimal only widened the columns. */}
               <WindowsTable cols={(win.return_columns || []).filter((c) => c[2] !== 'level')}
-                rows={visibleRows(win.relative)} withUnit order={relativeOrder} bpsDigits={0} />
+                rows={visibleRows(win.relative)} withUnit order={relativeOrder} />
             </details>
             <details className="spp-collapsible">
               <summary>Absolute performance</summary>

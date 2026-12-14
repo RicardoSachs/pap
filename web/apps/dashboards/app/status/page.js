@@ -92,8 +92,8 @@ export default function StatusPage() {
         <p className="page-sub dim" style={{ marginTop: 10, marginBottom: 0 }}>
           Days behind counts SBS reporting days (NYSE or Lima open). <b>pending</b> is one
           day behind, which is normal until that day&apos;s run; <b>thin</b> means the newest
-          date has under half the rows of the previous one; <b>unscheduled</b> feeds have
-          no job and are not judged.
+          date has under half the rows of the previous one; <b>on demand</b> feeds are run
+          by hand and are not judged; <b>unmapped</b> is a new source nobody has classified yet.
         </p>
       </div>
 

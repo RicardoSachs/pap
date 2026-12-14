@@ -29,7 +29,9 @@
 -- in that window still appears, with NULL dates: the positions feeds
 -- are listed by hand and the price feeds come from series_registry.
 -- Rows dated after today (e.g. announced dividends) are ignored so they
--- cannot make a stalled feed look current.
+-- cannot make a stalled feed look current. Rows with source 'manual'
+-- (hand corrections of the valor cuota) are ignored too: a correction is
+-- not a feed and has nothing to be late for.
 -- ---------------------------------------------------------------
 
 CREATE OR REPLACE VIEW vw_pipeline_health AS
@@ -64,7 +66,9 @@ WITH daily AS (
     UNION ALL
     SELECT 'prices_' || source, date, COUNT(*), NULL::timestamptz
     FROM fact_prices
-    WHERE date BETWEEN CURRENT_DATE - 45 AND CURRENT_DATE GROUP BY source, date
+    WHERE date BETWEEN CURRENT_DATE - 45 AND CURRENT_DATE
+      AND source <> 'manual'
+    GROUP BY source, date
 ),
 ranked AS (
     SELECT feed, date, n, loaded_at,

@@ -14,8 +14,15 @@
 #                          rows of the previous one (partial load)
 #                 late     two or more reporting days behind, or no rows in
 #                          the view's 45-day window
-#                 unscheduled  no scheduler job feeds it: shown, not judged
-#   jobs        the latest job_runs row per (job, machine), last 14 days.
+#                 on demand  listed in ON_DEMAND: run by hand, shown, not
+#                          judged
+#                 unmapped   in neither EXPECTED_LAG nor ON_DEMAND - a new
+#                          source nobody has classified yet. Amber, so it
+#                          cannot sit unmonitored looking fine.
+#   jobs        the latest job_runs row per (job, machine), last 14 days,
+#               plus a 'no run' row for every (job, machine) that
+#               config/schedules.yaml assigns and job_runs has not seen in
+#               that window: a job that never registered leaves no row.
 #   schedulers  scheduler_heartbeat; silent for 10 minutes = down.
 #
 # Every item carries `level` (green / amber / red / grey) so the page does
@@ -32,19 +39,23 @@ logger = logging.getLogger(__name__)
 
 # Reporting days back from today that each scheduled feed should hold.
 # 1 = the previous reporting day; the SBS publishes the valor cuota at t-2.
-# A feed missing here (prices_model, prices_manual, ...) is 'unscheduled'.
+# prices_lva follows the Lima calendar, not the reporting one: on a Lima
+# holiday with NYSE open it reads 'pending' for a day, then clears itself.
 EXPECTED_LAG = {
     "positions_securities": 1, "positions_deposits": 1, "positions_cash": 1,
     "positions_forwards": 1, "positions_net_receivables": 1,
     "positions_valuation": 1, "contribution": 1,
     "prices_bloomberg": 1, "prices_sbs": 1, "prices_sbs_spp": 2,
+    "prices_lva": 1,
 }
+# Feeds no scheduler job writes (benchmark levels: scripts/run_benchmark.py).
+ON_DEMAND = {"prices_model"}
 
 LEVEL = {
     "ok": "green",
-    "pending": "amber", "thin": "amber", "running": "amber",
-    "late": "red", "error": "red", "stuck": "red", "down": "red",
-    "unscheduled": "grey",
+    "pending": "amber", "thin": "amber", "running": "amber", "unmapped": "amber",
+    "late": "red", "error": "red", "stuck": "red", "down": "red", "no run": "red",
+    "on demand": "grey",
 }
 _SEVERITY = ["grey", "green", "amber", "red"]
 
@@ -70,6 +81,20 @@ def classify_job(status: str, started_at: datetime, now: datetime) -> str:
     if status == "running":
         return "stuck" if now - started_at > STUCK_AFTER else "running"
     return "error"
+
+
+def missing_jobs(jobs_cfg: dict, seen: set[tuple[str, str]]) -> list[tuple[str, str]]:
+    """(job_id, machine) pairs schedules.yaml assigns that are not in
+    `seen` (the pairs job_runs holds). Machine ids compare case-insensitively,
+    as the scheduler does."""
+    seen = {(j, m.casefold()) for j, m in seen}
+    out = []
+    for job_id, cfg in jobs_cfg.items():
+        owners = cfg.get("machine") or []
+        for m in [owners] if isinstance(owners, str) else owners:
+            if (job_id, str(m).casefold()) not in seen:
+                out.append((job_id, str(m)))
+    return out
 
 
 def worst(levels: list[str]) -> str:
@@ -122,7 +147,8 @@ def get_status(today: date | None = None) -> dict:
     for f in feeds:
         lag = EXPECTED_LAG.get(f["feed"])
         if lag is None:
-            f.update(expected_date=None, lag_days=None, status="unscheduled")
+            f.update(expected_date=None, lag_days=None,
+                     status="on demand" if f["feed"] in ON_DEMAND else "unmapped")
         else:
             f["expected_date"] = expected[lag]
             f["lag_days"] = _lag_days(f["last_date"], expected[lag])
@@ -132,6 +158,15 @@ def get_status(today: date | None = None) -> dict:
     for j in jobs:
         j["status"] = classify_job(j["status"], j["started_at"], now)
         j["level"] = LEVEL[j["status"]]
+
+    from src.shared.config_loader import load_schedules
+    for job_id, machine in missing_jobs(load_schedules()["jobs"],
+                                        {(j["job_id"], j["machine_id"]) for j in jobs}):
+        jobs.append({"job_id": job_id, "machine_id": machine, "run_date": None,
+                     "status": "no run", "level": LEVEL["no run"],
+                     "started_at": None, "finished_at": None,
+                     "error": "No run in the last 14 days: is the job registered on this machine?"})
+    jobs.sort(key=lambda j: (j["job_id"], j["machine_id"]))
 
     for s in schedulers:
         s["status"] = "ok" if s.pop("alive") else "down"

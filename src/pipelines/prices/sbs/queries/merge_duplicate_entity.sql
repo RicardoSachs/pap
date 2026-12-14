@@ -31,9 +31,11 @@
 -- Per pair, in its own sub-transaction:
 --   1. series: the dup's series move to keep with their series_id, so
 --      fact_prices and benchmark_constituent follow untouched. Where
---      both have the same (field, source), keep's copy and its prices
---      are dropped first - same ticker, same data, and the dup's is the
---      curated one baskets point at;
+--      both have the same (field, source) the dup's copy survives: it
+--      takes the dates only keep's copy has and the benchmark baskets
+--      that point at keep's copy, then keep's copy is dropped. A basket
+--      version holding BOTH copies collides on its key and is a SKIP -
+--      its two weights have to be combined by hand;
 --   2. adjustment factors: moved, identical keys dropped;
 --   3. model positions, positions, contribution, benchmark assignment,
 --      dim_portfolio.parent_entity_id, X-ISIN parent hints: repointed;
@@ -139,12 +141,34 @@ BEGIN
             v_merged := v_merged + 1;
             RAISE NOTICE 'MERGE % (%) : entity % [%] -> into % [%]%',
                 r.isin, r.ticker, r.dup, r.dup_procode, r.keep, r.keep_procode,
-                COALESCE(' | series on both, keep''s copy dropped: ' || v_clash, '');
+                COALESCE(' | series on both, folded into the dup''s copy: ' || v_clash, '');
             CONTINUE;
         END IF;
 
         BEGIN
-            -- 1. Series.
+            -- 1. Series. Where both carry (field, source), the dup's copy
+            --    survives: it first takes the dates only keep's copy has
+            --    and the baskets that point at keep's copy.
+            INSERT INTO fact_prices (series_id, date, price, source)
+            SELECT d.series_id, fp.date, fp.price, fp.source
+            FROM series_registry k
+            JOIN series_registry d
+              ON d.entity_id = r.dup AND d.field = k.field AND d.source = k.source
+            JOIN fact_prices fp ON fp.series_id = k.series_id
+            WHERE k.entity_id = r.keep
+            ON CONFLICT (series_id, date) DO NOTHING;
+
+            UPDATE benchmark_constituent bc SET series_id = d.series_id
+            FROM series_registry k
+            JOIN series_registry d
+              ON d.entity_id = r.dup AND d.field = k.field AND d.source = k.source
+            WHERE k.entity_id = r.keep AND bc.series_id = k.series_id;
+            UPDATE benchmark_constituent bc SET fx_series_id = d.series_id
+            FROM series_registry k
+            JOIN series_registry d
+              ON d.entity_id = r.dup AND d.field = k.field AND d.source = k.source
+            WHERE k.entity_id = r.keep AND bc.fx_series_id = k.series_id;
+
             DELETE FROM fact_prices
             WHERE series_id IN (
                 SELECT k.series_id

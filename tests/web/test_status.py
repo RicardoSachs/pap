@@ -8,8 +8,9 @@ import datetime as dt
 
 import pytest
 
-from web.api.services.status import (EXPECTED_LAG, LEVEL, classify_feed,
-                                     classify_job, worst)
+from web.api.services.status import (EXPECTED_LAG, LEVEL, ON_DEMAND,
+                                     classify_feed, classify_job, missing_jobs,
+                                     worst)
 
 
 @pytest.mark.parametrize("lag, rows_last, rows_prev, expected", [
@@ -39,7 +40,15 @@ def test_worst_level_and_every_status_has_one():
     assert worst(["green", "grey", "amber"]) == "amber"
     assert worst(["green", "red", "amber"]) == "red"
     assert worst([]) == "grey"
-    for status in ("ok", "pending", "thin", "late", "unscheduled",
-                   "running", "stuck", "error", "down"):
+    for status in ("ok", "pending", "thin", "late", "on demand", "unmapped",
+                   "running", "stuck", "error", "down", "no run"):
         assert status in LEVEL
     assert set(EXPECTED_LAG.values()) <= {1, 2}
+    assert not ON_DEMAND & set(EXPECTED_LAG)
+
+
+def test_missing_jobs_lists_assigned_pairs_job_runs_never_saw():
+    cfg = {"a": {"machine": "I7-SERVER"}, "b": {"machine": ["I7-SERVER", "MSI"]}}
+    seen = {("a", "i7-server"), ("b", "MSI")}     # machine ids: case-insensitive
+    assert missing_jobs(cfg, seen) == [("b", "I7-SERVER")]
+    assert missing_jobs(cfg, set()) == [("a", "I7-SERVER"), ("b", "I7-SERVER"), ("b", "MSI")]

@@ -169,7 +169,21 @@ def _load(stg_df: pd.DataFrame) -> pd.DataFrame:
     return facts_df
 
 
+def _refresh_benchmarks() -> None:
+    """The indices built on the LVA series follow their prices."""
+    from src.pipelines.analytics.benchmark.run import refresh_for_sources
+    refresh_for_sources(SOURCE_LVA)
+
+
 def run(run_date: date | None = None) -> date | None:
+    loaded = _run_day(run_date)
+    if loaded:
+        _refresh_benchmarks()
+    return loaded
+
+
+def _run_day(run_date: date | None = None) -> date | None:
+    """One day without refreshing the benchmarks: a range does it once."""
     from src.calendars.calendar_xlim import prev_business_day
 
     run_date = run_date or prev_business_day(date.today())
@@ -190,8 +204,10 @@ def run_range(start_date: date, end_date: date) -> list[date]:
     loaded = []
     for ts in pd.date_range(start_date, end_date):
         day = ts.date()
-        if daily_path(day).exists() and run(day):
+        if daily_path(day).exists() and _run_day(day):
             loaded.append(day)
+    if loaded:
+        _refresh_benchmarks()
     logger.info(f"lva range {start_date}..{end_date}: {len(loaded)} days loaded.")
     return loaded
 
@@ -212,6 +228,8 @@ def run_history(path: Path | None = None) -> dict:
         raise ValueError(f"The history files in {path} brought no rows.")
 
     facts_df = _load(stg_df)
+    if not facts_df.empty:
+        _refresh_benchmarks()
     result = {"files": len(files), "staged": len(stg_df), "facts": len(facts_df)}
     logger.info(f"=== prices/lva history complete: {result} ===")
     return result

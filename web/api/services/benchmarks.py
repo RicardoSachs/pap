@@ -52,6 +52,8 @@ def _summary(conn, bench: dict) -> dict:
             cur.execute("SELECT price FROM fact_prices WHERE series_id = %s AND date = %s",
                         (bench["series_id"], last))
             last_level = float(cur.fetchone()["price"])
+    # Later than `to`, the index is behind its constituents' prices.
+    prices_to = definitions.prices_through(conn, bench["portfolio_id"]) if versions else None
     return {
         "portfolio_id": bench["portfolio_id"], "procode": bench["procode"],
         "display_name": bench["display_name"] or bench["procode"],
@@ -59,7 +61,7 @@ def _summary(conn, bench: dict) -> dict:
         "entity_id": bench["entity_id"], "series_id": bench["series_id"],
         "versions": int(versions), "points": int(points),
         "from": str(first) if first else None, "to": str(last) if last else None,
-        "last_level": last_level,
+        "last_level": last_level, "prices_to": str(prices_to) if prices_to else None,
         "fund": _fund_of(bench.get("assigned_procode")),
         "assigned_to": bench.get("assigned_procode"),
     }

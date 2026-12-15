@@ -2,7 +2,8 @@
 // ---------------------------------------------------------------------------
 // Benchmarks · Panel: one composite index at a time - its level series over
 // a window, in level or base 100, next to the house fund it is assigned to
-// (SPP_BENCH_F2 -> PROFUTURO Fund 2), wide on the left; a narrow column
+// (SPP_BENCH_F2 -> PROFUTURO Fund 2), or as the fund's cumulative alpha
+// over the index in basis points, wide on the left; a narrow column
 // with the returns over the standard windows, the realized risk over the
 // chart's window (volatility, tracking error, information ratio) and the
 // composition in force; under both, the constituents behind the index -
@@ -27,7 +28,7 @@ import { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { apiGet } from '../../lib/api';
 import {
-  WINDOWS, benchmarkInk, colorOf, shortAfp, shortBenchmark, periodWindow, windowStart, fDate, fTime, fmtReturn, grayLine, nInt, sign,
+  WINDOWS, alphaOf, benchmarkInk, colorOf, shortAfp, shortBenchmark, periodWindow, windowStart, fDate, fTime, fmtReturn, grayLine, nInt, sign,
   shownValue,
 } from '../../lib/spp';
 import DataDownload from '../../components/DataDownload';
@@ -174,6 +175,13 @@ export default function BenchmarksPanelPage() {
   const current = (list || []).find((b) => b.procode === selected) || null;
   const fund = current?.fund ?? fundOf(selected);
   const houseName = cfg?.house;
+  // Alpha is the house fund against the index: an index assigned to no
+  // fund has none, and the chart goes back to Base 100.
+  // Its constituents have later prices than the index was computed with.
+  const behind = !!current?.to && !!current.prices_to && current.prices_to > current.to;
+  const canAlpha = fund != null && !!houseName;
+  const view = scale === 'alpha' && !canAlpha ? 'base' : scale;
+  const needsHouse = compare || view === 'alpha';
 
   // The benchmark's whole series: the window is cut client-side so the
   // returns table can look back further than the chart.
@@ -226,14 +234,14 @@ export default function BenchmarksPanelPage() {
 
   // The house fund of the same type, over the same window, for the overlay.
   useEffect(() => {
-    if (!compare || fund == null || !houseName || !from || !to) { setHouse(null); return undefined; }
+    if (!needsHouse || fund == null || !houseName || !from || !to) { setHouse(null); return undefined; }
     let live = true;
     const q = new URLSearchParams({ fund: String(fund), afps: houseName, metric: 'valor_cuota', from, to });
     apiGet(`/api/spp/series?${q}`)
       .then((d) => { if (live) setHouse(d.series?.[0]?.points || []); })
-      .catch(() => { if (live) setHouse(null); });
+      .catch(() => { if (live) setHouse([]); });
     return () => { live = false; };
-  }, [compare, fund, houseName, from, to]);
+  }, [needsHouse, fund, houseName, from, to]);
 
   // Risk follows the chart: same benchmark, same window.
   useEffect(() => {
@@ -332,7 +340,26 @@ export default function BenchmarksPanelPage() {
   const ct = chartTheme();
   const traces = useMemo(() => {
     if (!windowed.length) return [];
-    const base100 = scale === 'base';
+    if (view === 'alpha') {
+      // The SPP Panel's alpha: the fund's base-100 curve minus the index's,
+      // in basis points. Only the dates both quote, so the two are rebased
+      // on the same day and the line leaves from zero.
+      const quoted = new Set(windowed.map((p) => p[0]));
+      const own = (house || []).filter((p) => quoted.has(p[0]));
+      const both = new Set(own.map((p) => p[0]));
+      const name = current?.display_name || selected;
+      const bps = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} bps`;
+      return alphaOf([{ afp: houseName, points: own },
+        { afp: name, points: windowed.filter((p) => both.has(p[0])) }], houseName).map((c) => ({
+        x: c.x, y: c.y, type: 'scatter', mode: 'lines', name: `${houseName} F${fund} vs ${name}`,
+        short: `${shortAfp(houseName)} vs ${shortBenchmark(fund)}`,
+        line: { color: colorOf(cfg, houseName, true) || grayLine(0.8), width: 2.6 },
+        // The value at the date and what that day added to it.
+        text: c.y.map((v, i) => bps(v) + (i ? `  ·  day ${bps(v - c.y[i - 1])}` : '')),
+        hovertemplate: `<b>vs ${name}</b>  %{text}<extra></extra>`,
+      }));
+    }
+    const base100 = view === 'base';
     const rebase = (pts) => {
       const b = pts[0]?.[1];
       return pts.map((p) => (base100 && b ? (p[1] / b) * 100 : p[1]));
@@ -363,7 +390,7 @@ export default function BenchmarksPanelPage() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [windowed, house, scale, current, cfg]);
+  }, [windowed, house, view, current, cfg]);
 
   // The index and each constituent on one scale. `partLines` is what the
   // CSV carries (every quote, nothing else); the chart draws them cut
@@ -391,7 +418,7 @@ export default function BenchmarksPanelPage() {
   const windowLabel = period === 'Custom' && dash?.customFrom && dash?.customTo
     ? `${fDate(dash.customFrom)} to ${fDate(dash.customTo)}` : period;
   const title = `${current?.display_name || '—'}`;
-  const footer = scale === 'base' ? 'Rebased to 100' : 'In level';
+  const footer = view === 'alpha' ? 'Cumulative alpha' : view === 'base' ? 'Rebased to 100' : 'In level';
   const fmtPct = (v) => (v == null ? '-'
     : `${(v * 100).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
   const fmtRatio = (v) => (v == null ? '-'
@@ -439,7 +466,9 @@ export default function BenchmarksPanelPage() {
   // The name and the last value at the end of every line, in the three line
   // charts of the page. Each needs the height of its plotting area (chart
   // height minus top and bottom margins) to keep the labels apart.
-  const levelLabels = endLabels(traces, { plotPx: 560 - 10 - 60, value: labelValue(2), boldOver: 2 });
+  const levelLabels = endLabels(traces, view === 'alpha'
+    ? { plotPx: 560 - 10 - 60, value: labelValue(1, ' bps', true), boldOver: 2, includeY: [0] }
+    : { plotPx: 560 - 10 - 60, value: labelValue(2), boldOver: 2 });
   const partLabels = endLabels(partTraces, { plotPx: 460 - 10 - 60, value: labelValue(2), boldOver: 2 });
   // The series of the table - constituents, then conversion legs - and
   // how many of them went too long without a quote.
@@ -486,6 +515,13 @@ export default function BenchmarksPanelPage() {
         {current?.points ? ` · ${current.display_name}: ${nInt(current.points)} dates (${fDate(current.from)} to ${fDate(current.to)})` : ''}
       </p>
       {error && <div className="panel error">Error: {error}</div>}
+      {behind && (
+        <div className="panel bm-behind" role="status">
+          <b>{current.display_name} is behind its prices.</b> It is computed to {fDate(current.to)} and its
+          constituents have prices to {fDate(current.prices_to)}: from {fDate(current.to)} on its returns read 0 and
+          the excess of the fund is not valid. Press <b>Rebuild</b> in <b>Registry</b> to bring it up to date.
+        </div>
+      )}
 
       <div className="panel">
         <div className="controls spp-controls">
@@ -499,8 +535,9 @@ export default function BenchmarksPanelPage() {
               ? <SppSeg items={visible.map((b) => [b.display_name, b.procode])} value={selected} onChange={setSelected} />
               : <span className="dim">No benchmark assigned to this fund.</span>}</div>
           <div className="field"><label>Scale</label>
-            <SppSeg items={[['Level', 'level'], ['Base 100', 'base']]} value={scale} onChange={setScale} /></div>
-          {fund != null && houseName && (
+            <SppSeg items={[['Level', 'level'], ['Base 100', 'base'], ...(canAlpha ? [['Alpha', 'alpha']] : [])]}
+              value={view} onChange={setScale} /></div>
+          {canAlpha && view !== 'alpha' && (
             <div className="field"><label>Compare</label>
               <SppSeg items={[[`${houseName} F${fund}`, true], ['Index only', false]]}
                 value={compare} onChange={setCompare} /></div>
@@ -520,21 +557,29 @@ export default function BenchmarksPanelPage() {
               data={traces}
               style={{ width: '100%', height: 560 }}
               layout={{
-                margin: { l: 70, r: Math.max(20, levelLabels.margin), t: 10, b: 60 },
+                margin: { l: view === 'alpha' ? 95 : 70, r: Math.max(20, levelLabels.margin), t: 10, b: 60 },
                 hovermode: 'x unified', showlegend: false,
                 xaxis: { hoverformat: '%d %b %Y', range: levelLabels.xRange },
-                yaxis: { type: 'linear', title: scale === 'base' ? 'Base 100' : 'Level', range: levelLabels.yRange },
+                yaxis: {
+                  type: 'linear', range: levelLabels.yRange,
+                  title: view === 'alpha' ? 'Cumulative alpha (bps)' : view === 'base' ? 'Base 100' : 'Level',
+                  // In Alpha the zero is the index.
+                  ...(view === 'alpha' ? { ticksuffix: ' bps', zeroline: true, zerolinecolor: ct.muted, zerolinewidth: 1.5 } : {}),
+                },
                 annotations: levelLabels.annotations,
               }}
             />
           ) : !selected
             ? <p className="page-sub dim">No benchmark to show: declare one in <b>Registry</b>.</p>
-            : levels === null
+            : levels === null || (view === 'alpha' && windowed.length > 0 && house === null)
               ? <div className="loading">Loading…</div>
-              : <p className="page-sub dim">No computed levels for this benchmark: declare a version and rebuild in <b>Registry</b>.</p>}
+              : view === 'alpha' && windowed.length
+                ? <p className="page-sub dim">The index and {houseName} F{fund} have no dates in common in this period.</p>
+                : <p className="page-sub dim">No computed levels for this benchmark: declare a version and rebuild in <b>Registry</b>.</p>}
           {traces.length > 0 && (
             <p className="page-sub dim" style={{ textAlign: 'center', margin: '6px 0 0' }}>
-              {footer}{scale === 'base' && house?.length ? ` · ${houseName} F${fund} in its color, from the first common date` : ''}
+              {footer}{view === 'base' && house?.length ? ` · ${houseName} F${fund} in its color, from the first common date` : ''}
+              {view === 'alpha' ? ` · in basis points, ${houseName} F${fund} minus the index since ${fDate(traces[0].x[0])}; above zero the fund is ahead` : ''}
             </p>
           )}
         </div>

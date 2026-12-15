@@ -125,6 +125,10 @@ def main() -> None:
             force=args.force,
         )
 
+    if not args.dry_run:
+        from src.pipelines.analytics.benchmark.run import refresh_for_sources
+        refresh_for_sources("sbs")
+
     logger.info("=== SBS backfill complete ===")
 
 

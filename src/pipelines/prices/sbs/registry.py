@@ -46,3 +46,7 @@ def run_sbs_pipelines(
         logger.info(f"--- SBS pipeline: {name} ---")
         mod = importlib.import_module(module_path)
         mod.run(run_date=run_date, series_override=series_override, force=force)
+
+    # The indices built on these prices follow them, once for all the files.
+    from src.pipelines.analytics.benchmark.run import refresh_for_sources
+    refresh_for_sources("sbs")

@@ -221,6 +221,10 @@ def _facts_from(stg_df: pd.DataFrame, force: bool) -> dict:
     dates = int(facts_df["date"].nunique())
     logger.info(f"=== valor_cuota complete: {dates} dates, "
                 f"{loaded} loaded, {skipped} skipped ===")
+    # The indices built on the unit values follow them.
+    if loaded:
+        from src.pipelines.analytics.benchmark.run import refresh_for_sources
+        refresh_for_sources(afps.SOURCE_SBS_SPP)
     return {"dates": dates, "loaded": loaded, "skipped": skipped}
 
 

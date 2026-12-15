@@ -137,6 +137,11 @@ def run(
                 update_series_status(conn, sec['series_id'], 'active')
         logger.info(f'Flipped {len(to_process)} series to active.')
 
+    # The indices built on these prices follow them.
+    if loaded:
+        from src.pipelines.analytics.benchmark.run import refresh_for_sources
+        refresh_for_sources('bloomberg')
+
     logger.info('=== prices/bloomberg run complete ===')
 
 # Clasiffy ----------

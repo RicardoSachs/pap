@@ -10,6 +10,10 @@
 # definitions.define); materialization is derived data and can be
 # re-run at any time - it regenerates the same facts from the same
 # versions.
+#
+# refresh_for_sources() is how an index keeps up with its prices: every
+# price load calls it when it ends, naming the source it wrote, and the
+# benchmarks holding a series of that source are rebuilt.
 # ---------------------------------------------------------------
 
 import json
@@ -75,6 +79,41 @@ def run_materialize(procode: str | None = None, from_date=None) -> list[dict]:
         names = ", ".join(p for p, _ in failures)
         raise RuntimeError(f"{len(failures)} benchmark(s) failed: {names}") from failures[0][1]
     return summaries
+
+
+def refresh_for_sources(*sources: str) -> dict:
+    """
+    Rebuilds the active benchmarks that hold a series of these sources
+    (series_registry.source), after a load wrote prices of them. The whole
+    index, not only its new dates: a load may restate an old price, and a
+    constituent that arrives later than the others was carried until now.
+
+    Never raises: the prices are already committed and their load must not
+    be reported as failed because an index could not be rebuilt. Each
+    benchmark is its own transaction, so one that fails keeps its stored
+    series and does not hold the others back; the failure is logged, and
+    the Benchmarks screen shows the index as behind its prices.
+    Returns {"rebuilt": [procode], "failed": [procode]}.
+    """
+    out: dict = {"rebuilt": [], "failed": []}
+    try:
+        with get_connection() as conn:
+            targets = definitions.benchmarks_using(conn, sources)
+    except Exception as exc:
+        logger.error(f"benchmarks not refreshed after the {', '.join(sources)} load: {exc}")
+        return out
+    for bench in targets:
+        try:
+            with get_connection() as conn:
+                materialize(conn, bench["portfolio_id"])
+            out["rebuilt"].append(bench["procode"])
+        except Exception as exc:
+            logger.error(f"{bench['procode']}: not rebuilt after the {', '.join(sources)} load: {exc}")
+            out["failed"].append(bench["procode"])
+    if targets:
+        logger.info(f"benchmarks refreshed after the {', '.join(sources)} load: "
+                    f"{len(out['rebuilt'])} rebuilt, {len(out['failed'])} failed.")
+    return out
 
 
 def run_changelog(procode: str) -> list[dict]:

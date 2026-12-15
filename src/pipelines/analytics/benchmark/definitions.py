@@ -430,6 +430,50 @@ def constituents(conn, version_id: int) -> list[dict]:
     return cur.fetchall()
 
 
+def benchmarks_using(conn, sources) -> list[dict]:
+    """The ACTIVE benchmarks that hold a series of any of these sources,
+    as a constituent or as a side of its conversion, in a version that
+    governs: {portfolio_id, procode}, by procode."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT DISTINCT p.portfolio_id, p.procode
+        FROM (
+            SELECT DISTINCT ON (portfolio_id, effective_from) portfolio_id, version_id
+            FROM dim_benchmark_version
+            ORDER BY portfolio_id, effective_from, version_id DESC
+        ) v
+        JOIN dim_portfolio p ON p.portfolio_id = v.portfolio_id
+        JOIN benchmark_constituent c ON c.version_id = v.version_id
+        JOIN series_registry s
+          ON s.series_id IN (c.series_id, c.fx_series_id, c.fx_divisor_series_id)
+        WHERE p.portfolio_type = %s AND p.status = 'active' AND s.source = ANY(%s)
+        ORDER BY p.procode
+        """,
+        (PORTFOLIO_TYPE, list(sources)))
+    return cur.fetchall()
+
+
+def prices_through(conn, portfolio_id: int):
+    """The last date a constituent of the basket in force has a price on:
+    where the index ends when it is rebuilt now. None without prices. The
+    conversion legs do not count: they are carried onto the constituents'
+    dates and open none of their own."""
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT MAX(p.date) AS last
+        FROM benchmark_constituent c
+        JOIN fact_prices p ON p.series_id = c.series_id
+        WHERE c.version_id = (
+            SELECT version_id FROM dim_benchmark_version
+            WHERE portfolio_id = %s
+            ORDER BY effective_from DESC, version_id DESC LIMIT 1)
+        """,
+        (portfolio_id,))
+    return cur.fetchone()["last"]
+
+
 def changelog(conn, portfolio_id: int) -> list[dict]:
     """vw_benchmark_changelog for one benchmark, oldest version first."""
     cur = conn.cursor()

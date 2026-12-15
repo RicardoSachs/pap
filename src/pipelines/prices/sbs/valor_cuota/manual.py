@@ -147,4 +147,8 @@ def register_values(day, afp: str, values: dict,
 
     logger.info(f"manual registration: {name} {metric} {day} - "
                 f"{len(result['saved'])} saved, {len(result['deleted'])} deleted.")
+    # A correction moves the indices built on that unit value.
+    if result["saved"] or result["deleted"]:
+        from src.pipelines.analytics.benchmark.run import refresh_for_sources
+        refresh_for_sources(afps.SOURCE_SBS_SPP)
     return {"date": str(day), "afp": name, "metric": metric, **result}

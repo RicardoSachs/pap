@@ -205,6 +205,10 @@ def rebase(lines: list[dict]) -> list[dict]:
     return out
 
 
+# Days a benchmark may start after the funds and still be drawn with them.
+BENCH_LATE_DAYS = 7
+
+
 def cumulative_alpha(lines: list[dict], house: str) -> list[dict]:
     """
     The house's cumulative return minus each other line's, in basis points,
@@ -224,6 +228,29 @@ def cumulative_alpha(lines: list[dict], house: str) -> list[dict]:
         if pts:
             out.append({**s, "points": pts})
     return out
+
+
+def covering_benchmarks(lines: list[dict], house: str) -> tuple[list[dict], list[str]]:
+    """
+    The lines a comparison over a whole period can draw, and the names of
+    the benchmarks left out of it. Every line is rebased on the first date
+    all of them have, so an index whose history starts well into the period
+    would cut the AFPs' to its own: it is left out instead. A benchmark
+    keeps only the dates the house quotes. PURE.
+    """
+    funds = [s for s in lines if not s.get("benchmark") and s["points"]]
+    mine = {p[0] for s in funds if s["name"] == house for p in s["points"]}
+    if not mine:
+        return funds, []
+    start = pd.Timestamp(max(s["points"][0][0] for s in funds))
+    kept, left_out = [], []
+    for s in (s for s in lines if s.get("benchmark")):
+        pts = [p for p in s["points"] if p[0] in mine]
+        if pts and (pd.Timestamp(pts[0][0]) - start).days <= BENCH_LATE_DAYS:
+            kept.append({**s, "points": pts})
+        else:
+            left_out.append(s["name"])
+    return funds + kept, left_out
 
 
 def fund_portfolios(rows: list[dict], fund: int) -> list[dict]:
@@ -529,19 +556,24 @@ def spp_returns_relative(ctx: Context, params: dict) -> dict:
     return out
 
 
-def _fund_lines(ctx: Context, params: dict) -> tuple[list[dict], dt.date, str]:
+def _fund_lines(ctx: Context, params: dict) -> tuple[list[dict], dt.date, str, str]:
+    """The AFPs' unit values and the benchmarks that cover the period, its
+    end and name, and the sentence for the note on the ones left out."""
     start, end, period = ctx.span(params)
-    data = spp.series(ctx.fund, None, "valor_cuota", start, end)
+    data = spp.series(ctx.fund, None, "valor_cuota", start, end, benchmarks=True)
     lines = [{"name": s["afp"], "points": s["points"], "benchmark": bool(s.get("benchmark"))}
              for s in data["series"]]
-    return lines, end, period
+    lines, left_out = covering_benchmarks(lines, ctx.house)
+    missing = (f" Not drawn, without levels from the start of the period: {', '.join(left_out)}."
+               if left_out else "")
+    return lines, end, period, missing
 
 
 @block("spp.unit_value_chart", "SPP Unit Value", "chart", "Unit value, base 100",
        "The unit value of every AFP's fund and of the assigned benchmarks, rebased to 100 "
        "at the start of the period.", params=[P_PERIOD])
 def spp_unit_value_chart(ctx: Context, params: dict) -> dict:
-    lines, end, period = _fund_lines(ctx, params)
+    lines, end, period, missing = _fund_lines(ctx, params)
     based = rebase(lines)
     if not based:
         raise BlockError("No unit values in the period.")
@@ -551,14 +583,14 @@ def spp_unit_value_chart(ctx: Context, params: dict) -> dict:
             "traces": [_line(s["name"], s["points"], s["name"] == ctx.house, short=short[s["name"]],
                              benchmark=s["benchmark"], dash="dot" if s["benchmark"] else None)
                        for s in based],
-            "y_title": "Base 100", "note": "Every line starts at 100 on the first date all of them have."}
+            "y_title": "Base 100", "note": "Every line starts at 100 on the first date all of them have." + missing}
 
 
 @block("spp.alpha_chart", "SPP Unit Value", "chart", "Cumulative alpha",
        "The house fund's cumulative return minus each competitor's and each assigned "
        "benchmark's, in basis points, over the period.", params=[P_PERIOD])
 def spp_alpha_chart(ctx: Context, params: dict) -> dict:
-    lines, end, period = _fund_lines(ctx, params)
+    lines, end, period, missing = _fund_lines(ctx, params)
     curves = cumulative_alpha(lines, ctx.house)
     if not curves:
         raise BlockError("Not enough data in the period for an alpha.")
@@ -569,7 +601,7 @@ def spp_alpha_chart(ctx: Context, params: dict) -> dict:
             "traces": [_line(s["name"], s["points"], short=short[s["name"]], benchmark=s["benchmark"],
                              dash="dot" if s["benchmark"] else None) for s in curves],
             "y_title": "Cumulative alpha (bps)", "y_suffix": " bps", "zero": True,
-            "note": "Above zero the house is ahead of that line since the start of the period."}
+            "note": "Above zero the house is ahead of that line since the start of the period." + missing}
 
 
 @block("spp.rank", "SPP Unit Value", "table", "Monthly rank",
@@ -657,6 +689,37 @@ def bench_level_chart(ctx: Context, params: dict) -> dict:
                              short=short_benchmark(b.get("fund")) if s["benchmark"] else short_afp(s["name"]))
                        for s in based],
             "y_title": "Base 100"}
+
+
+@block("bench.alpha_chart", "Benchmarks", "chart", "Cumulative alpha vs benchmark",
+       "The cumulative return of the house fund the benchmark is assigned to minus the "
+       "benchmark's, in basis points, over the period.", params=[P_BENCH, P_PERIOD])
+def bench_alpha_chart(ctx: Context, params: dict) -> dict:
+    b = ctx.benchmark(params)
+    if b.get("fund") is None:
+        raise BlockError(f"{b['display_name']} is not assigned to a fund: assign it in "
+                         "Benchmarks, Registry, to measure the fund's alpha.")
+    start, end, period = ctx.span(params)
+    levels = benchmarks.levels_points(b["procode"], start, end)["points"]
+    own = next((s["points"] for s in spp.series(b["fund"], [ctx.house], "valor_cuota", start, end)["series"]
+                if s["afp"] == ctx.house), [])
+    # Only the dates both quote, as the Benchmarks screen does: the two are
+    # rebased on the same day and the line leaves from zero.
+    both = {p[0] for p in levels} & {p[0] for p in own}
+    curves = cumulative_alpha(
+        [{"name": ctx.house, "points": [p for p in own if p[0] in both]},
+         {"name": b["display_name"], "points": [p for p in levels if p[0] in both]}], ctx.house)
+    if not curves:
+        raise BlockError(f"{ctx.house} F{b['fund']} and {b['display_name']} have no common dates in {period}.")
+    points = curves[0]["points"]
+    return {"kind": "chart",
+            "subtitle": f"{ctx.house} F{b['fund']} minus {b['display_name']} · {period} · "
+                        f"{fmt_date(points[0][0])} to {fmt_date(points[-1][0])}",
+            "traces": [_line(f"{ctx.house} F{b['fund']} vs {b['display_name']}", points, True,
+                             color_of=ctx.house,
+                             short=f"{short_afp(ctx.house)} vs {short_benchmark(b['fund'])}")],
+            "y_title": "Cumulative alpha (bps)", "y_suffix": " bps", "zero": True,
+            "note": "Above zero the fund is ahead of the benchmark since the start of the period."}
 
 
 @block("bench.risk", "Benchmarks", "stats", "Realized risk",

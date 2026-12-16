@@ -326,6 +326,66 @@ def test_an_alpha_block_names_a_reference_that_does_not_exist(one_benchmark):
     assert out[1]["kind"] == "error" and "Not enough common history" in out[1]["error"]
 
 
+def test_the_charts_by_afp_draw_the_benchmarks_that_cover_the_period(one_benchmark, monkeypatch):
+    def series(fund, afps, metric, start, end, benchmarks=False):
+        assert benchmarks is True               # the service leaves them out unless asked
+        return {"series": [
+            {"afp": "HOUSE", "points": [["2026-01-02", 10.0], ["2026-01-05", 10.2], ["2026-03-02", 10.4]]},
+            {"afp": "OTHER", "points": [["2026-01-02", 20.0], ["2026-01-05", 20.2], ["2026-03-02", 20.4]]},
+            # It also quotes a day the house does not: the line leaves from zero.
+            {"afp": "Index", "benchmark": True,
+             "points": [["2026-01-01", 90.0], ["2026-01-02", 100.0], ["2026-03-02", 103.0]]},
+            {"afp": "Young", "benchmark": True, "points": [["2026-03-02", 50.0]]}]}
+
+    monkeypatch.setattr(fs.spp, "series", series)
+    chart, level = fs.render({"fund": 2, "blocks": [
+        {"key": "spp.alpha_chart"}, {"key": "spp.unit_value_chart"}]})["blocks"]
+    other, index = chart["traces"]
+    # The young index does not cut the AFPs' history: it is named instead.
+    assert (other["name"], other["x"][0]) == ("OTHER", "2026-01-02")
+    assert other["y"] == pytest.approx([0.0, 100.0, 200.0])
+    assert index["name"] == "Index" and index["benchmark"] is True and index["short"] == "BMK2"
+    assert index["y"] == pytest.approx([0.0, 100.0])
+    assert "Young" in chart["note"] and "Index" not in chart["note"]
+
+    assert [(t["name"], t["x"][0], t["y"][0]) for t in level["traces"]] == [
+        ("HOUSE", "2026-01-02", 100.0), ("OTHER", "2026-01-02", 100.0), ("Index", "2026-01-02", 100.0)]
+    assert level["traces"][2]["y"][-1] == pytest.approx(103.0) and level["traces"][2]["dash"] == "dot"
+    assert "Young" in level["note"]
+
+
+def test_the_cumulative_alpha_block_is_the_fund_minus_its_benchmark(one_benchmark, monkeypatch):
+    # The index lacks the 1st and the fund the 4th: neither date counts.
+    monkeypatch.setattr(fs.benchmarks, "levels_points", lambda procode, start, end: {
+        "points": [["2026-01-02", 200.0], ["2026-01-03", 202.0], ["2026-01-04", 300.0], ["2026-01-05", 198.0]]})
+    monkeypatch.setattr(fs.spp, "series", lambda fund, afps, metric, start, end: {"series": [
+        {"afp": "Index", "benchmark": True, "points": [["2026-01-02", 1.0]]},
+        {"afp": "HOUSE", "points": [["2026-01-01", 9.0], ["2026-01-02", 10.0],
+                                    ["2026-01-03", 10.2], ["2026-01-05", 10.1]]}]})
+    chart, = fs.render({"fund": 2, "blocks": [{"key": "bench.alpha_chart"}]})["blocks"]
+    line, = chart["traces"]
+    assert line["x"] == ["2026-01-02", "2026-01-03", "2026-01-05"]
+    assert line["y"] == pytest.approx([0.0, 100.0, 200.0])
+    assert line["name"] == "HOUSE F2 vs Index" and line["short"] == "HOU vs BMK2"
+    assert line["house"] is True and line["color_of"] == "HOUSE"
+    assert chart["y_suffix"] == " bps" and chart["zero"] is True
+    assert chart["subtitle"] == "HOUSE F2 minus Index · YTD · 02/01/2026 to 05/01/2026"
+
+
+def test_the_cumulative_alpha_block_says_why_it_cannot_be_drawn(one_benchmark, monkeypatch):
+    monkeypatch.setattr(fs.benchmarks, "levels_points", lambda procode, start, end: {
+        "points": [["2026-01-02", 200.0]]})
+    monkeypatch.setattr(fs.spp, "series", lambda *a: {"series": [
+        {"afp": "HOUSE", "points": [["2026-01-03", 10.0]]}]})
+    apart, = fs.render({"fund": 2, "blocks": [{"key": "bench.alpha_chart"}]})["blocks"]
+    assert apart["kind"] == "error" and "no common dates" in apart["error"]
+    monkeypatch.setattr(fs.benchmarks, "list_benchmarks", lambda: [
+        {"procode": "FREE", "display_name": "Free", "fund": None, "points": 300}])
+    free, = fs.render({"fund": 2, "blocks": [
+        {"key": "bench.alpha_chart", "params": {"benchmark": "FREE"}}]})["blocks"]
+    assert free["kind"] == "error" and "not assigned to a fund" in free["error"]
+
+
 def test_the_rolling_beta_block_draws_every_afp_against_the_rule_at_one(one_benchmark, monkeypatch):
     monkeypatch.setattr(fs.benchmarks, "rolling_beta", lambda procode, window, start, end: {
         "fund": 2, "window": window, "house": "HOUSE", "series": [

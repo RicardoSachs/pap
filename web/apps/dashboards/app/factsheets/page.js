@@ -245,7 +245,7 @@ export default function FactsheetsPage() {
       </div>
       <p className="page-sub">
         Compose a sheet from the tables, charts and figures of the platform · {catalog ? `${nInt(catalog.length)} blocks in the catalog` : '—'}
-        {' '}(SPP Unit Value, Benchmarks and free text) · {nInt(templates.length)} saved
+        {' '}(SPP Unit Value, Benchmarks, Risk and free text) · {nInt(templates.length)} saved
       </p>
 
       <div className="panel">

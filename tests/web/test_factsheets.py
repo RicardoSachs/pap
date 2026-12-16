@@ -193,7 +193,7 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     assert table["rows"][2]["cells"][1] == "-"
 
     assert missing["kind"] == "error" and "No benchmark" in missing["error"]
-    assert missing["title"] == "Benchmark performance windows"
+    assert missing["title"] == "Performance vs benchmark"
     assert gone["kind"] == "error" and "not in the catalog" in gone["error"]
     assert empty["kind"] == "error"
     assert heading == {"key": "text.heading", "title": "Section heading", "kind": "heading",
@@ -394,7 +394,7 @@ def test_the_rolling_beta_block_draws_every_afp_against_the_rule_at_one(one_benc
             {"afp": "LATE", "house": False, "points": []}]})
     chart, = fs.render({"fund": 2, "blocks": [
         {"key": "bench.rolling_beta", "params": {"window": 40}}]})["blocks"]
-    assert chart["kind"] == "chart" and chart["title"] == "Rolling beta"
+    assert chart["kind"] == "chart" and chart["title"] == "Ex-post beta history"
     assert [(t["name"], t["house"], t["short"]) for t in chart["traces"]] == [
         ("OTHER", False, "OTH"), ("HOUSE", True, "HOU")]
     assert chart["traces"][1]["y"] == [1.02, 1.04]              # a beta is not a percent
@@ -493,6 +493,7 @@ def test_the_rows_of_a_risk_view_carry_its_own_contribution_largest_first():
 @pytest.fixture
 def risk_desk(one_benchmark, monkeypatch):
     calls = []
+    monkeypatch.setenv("TE_LIMITS_F3", "40,50")
 
     def tracking_error(portfolio_id, benchmark, as_of, halflife_days=None):
         calls.append((portfolio_id, benchmark, str(as_of), halflife_days))
@@ -575,14 +576,107 @@ def test_the_risk_histories_draw_what_is_stored_and_say_what_is_not(risk_desk, m
     te, beta, vol = _render_risk({"key": "risk.te_history"}, {"key": "risk.beta_history"},
                                  {"key": "risk.vol_history"})
     assert asked[0][0] == 1 and asked[0][2] is None
-    assert [t["name"] for t in te["traces"]] == ["Tracking error", "Short history at zero vol"]
-    assert te["traces"][0]["y"] == pytest.approx([2.1, 2.0]) and te["traces"][1]["dash"] == "dot"
+    assert [t["name"] for t in te["traces"]] == ["Tracking error"]       # no zero-volatility line
+    assert te["traces"][0]["y"] == pytest.approx([2.1, 2.0])
+    assert [r["at"] for r in te["rules"]] == [40.0, 50.0] and "Fund 3: 40% and 50%" in te["note"]
     assert beta["traces"][0]["x"] == ["2026-10-09"] and beta["rules"][0]["at"] == 1.0
     assert vol["kind"] == "error" and "not stored for these dates yet" in vol["error"]
 
     monkeypatch.setattr(fs.risk, "series", lambda *a, **k: [])
     (empty,) = _render_risk({"key": "risk.te_history"})
     assert empty["kind"] == "error" and "No stored history" in empty["error"]
+
+
+def test_the_titles_follow_one_rule():
+    titles = {b["key"]: b["title"] for b in fs.catalog()}
+    assert len(set(titles.values())) == len(titles)
+    for key, title in titles.items():
+        if key.startswith("risk."):
+            assert title.startswith("Ex-ante ")
+        if key.startswith("spp."):
+            assert title.endswith(" by AFP")
+        if key.startswith(("bench.rolling_te", "bench.rolling_beta", "bench.risk")):
+            assert title.startswith("Ex-post ")
+
+
+def test_the_tracking_error_limits_of_each_fund_come_from_the_env(monkeypatch):
+    monkeypatch.setenv("TE_LIMITS_F2", " 45.5, 30 ")
+    monkeypatch.setenv("TE_LIMITS_F1", "20")
+    monkeypatch.setenv("TE_LIMITS_F0", "")                       # as .env.example leaves it
+    rules, said = fs.te_limits(2)
+    assert [(r["axis"], r["at"], r["label"]) for r in rules] == [
+        ("y", 30.0, "limit 30%"), ("y", 45.5, "limit 45.5%")]
+    assert all(r["limit"] for r in rules) and said == "Tracking error limits of Fund 2: 30% and 45.5%."
+    assert fs.te_limits(1)[1] == "Tracking error limit of Fund 1: 20%."
+    assert fs.te_limits(0) == fs.te_limits(None) == fs.te_limits(2, shown=False) == ([], "")
+    # A key that cannot be read is named, and the chart is still drawn.
+    for wrong in ("30-45", "30%,45%", "-3,5", "nan", "30,"):
+        monkeypatch.setenv("TE_LIMITS_F2", wrong)
+        rules, said = fs.te_limits(2)
+        assert rules == [] and "TE_LIMITS_F2" in said
+
+
+def test_a_portfolio_reads_as_the_fund_type_it_ends_in():
+    assert [fs.fund_type(p) for p in FUNDS] == [3, None, 2, None, None]
+
+
+def _rolling(points, fund=3):
+    def service(procode, window, start, end, method):
+        return {"fund": fund, "house": "HOUSE", "series": [
+            {"afp": "OTHER", "house": False, "points": points}, {"afp": "HOUSE", "house": True, "points": points}]}
+    return service
+
+
+def test_the_ex_post_tracking_error_draws_the_limits_unless_hidden(risk_desk, monkeypatch):
+    monkeypatch.setattr(fs.benchmarks, "rolling_te", _rolling([["2026-11-26", 0.05]]))
+    shown, hidden, bad = _render_risk(
+        {"key": "bench.rolling_te"}, {"key": "bench.rolling_te", "params": {"limits": "hide"}},
+        {"key": "bench.rolling_te", "params": {"limits": "maybe"}})
+    assert [r["at"] for r in shown["rules"]] == [40.0, 50.0] and "limits of Fund 3" in shown["note"]
+    assert hidden["rules"] == [] and "note" not in hidden
+    assert bad["kind"] == "error" and "Show or Hide" in bad["error"]
+
+
+def test_ex_ante_and_ex_post_share_a_chart(risk_desk, monkeypatch):
+    monkeypatch.setattr(fs.risk, "series", lambda *a, **k: [
+        {"date": "2026-10-02", "te": 0.021, "beta": 0.9}, {"date": "2026-10-09", "te": 0.020, "beta": 0.95}])
+    monkeypatch.setattr(fs.benchmarks, "rolling_te", _rolling([["2026-10-08", 0.05], ["2026-10-09", 0.06]]))
+    monkeypatch.setattr(fs.benchmarks, "rolling_beta", _rolling([["2026-10-09", 1.1]]))
+    te, beta, every = _render_risk(
+        {"key": "risk.te_ante_post"}, {"key": "risk.beta_ante_post", "params": {"method": "ewma"}},
+        {"key": "risk.te_ante_post", "params": {"ex_post_of": "all", "limits": "hide"}})
+
+    assert [(t["name"], t["short"], t.get("dash")) for t in te["traces"]] == [
+        ("Ex-ante · Fondo 3", "Ex-ante", "dash"), ("Ex-post · HOUSE F3", "Ex-post", None)]
+    assert te["traces"][0]["y"] == pytest.approx([2.1, 2.0]) and te["traces"][1]["y"] == pytest.approx([5.0, 6.0])
+    assert {t["color_of"] for t in te["traces"]} == {"HOUSE"}                # one fund, one color
+    assert [r["at"] for r in te["rules"]] == [40.0, 50.0] and "not drawn" not in te["note"]
+    assert te["subtitle"] == ("Fondo 3 vs Index · ex-ante Equal weights · 3 years · "
+                              "ex-post 60-day window · YTD")
+
+    assert beta["traces"][0]["y"] == [0.9, 0.95] and beta["traces"][1]["y"] == [1.1]
+    assert [r["label"] for r in beta["rules"]] == ["beta 1"] and "y_suffix" not in beta
+    assert "ex-post EWMA" in beta["subtitle"]
+
+    assert [t["short"] for t in every["traces"]] == ["Ex-ante", "OTH", "HOU"] and every["rules"] == []
+
+
+def test_a_combined_chart_draws_the_side_it_has_and_says_what_lacks(risk_desk, monkeypatch):
+    monkeypatch.setattr(fs.risk, "series", lambda *a, **k: [])
+    monkeypatch.setattr(fs.benchmarks, "rolling_te", _rolling([["2026-10-09", 0.06]]))
+    (half,) = _render_risk({"key": "risk.te_ante_post"})
+    assert [t["short"] for t in half["traces"]] == ["Ex-post"] and "Ex-ante not drawn" in half["note"]
+    assert [r["at"] for r in half["rules"]] == [40.0, 50.0]
+    monkeypatch.setattr(fs.benchmarks, "rolling_te", _rolling([]))
+    (none,) = _render_risk({"key": "risk.te_ante_post"})
+    assert none["kind"] == "error" and "Ex-ante" in none["error"] and "Ex-post" in none["error"]
+
+
+def test_a_combined_chart_of_two_funds_says_so_and_draws_no_limits(risk_desk, monkeypatch):
+    monkeypatch.setattr(fs.risk, "series", lambda *a, **k: [{"date": "2026-10-09", "te": 0.02}])
+    monkeypatch.setattr(fs.benchmarks, "rolling_te", _rolling([["2026-10-09", 0.06]]))
+    (chart,) = _render_risk({"key": "risk.te_ante_post", "params": {"portfolio": 3}})     # Fondo 2, index of 3
+    assert chart["rules"] == [] and "different funds: Fondo 2 and Fund 3" in chart["note"]
 
 
 def test_a_block_that_meets_an_older_schema_says_what_to_run(risk_desk, monkeypatch):

@@ -30,6 +30,12 @@
 # also has a height. Layout travels with the block and is the same on
 # screen and on paper.
 #
+# Titles follow one rule, so a sheet reads as one document: what is
+# measured first (with 'Ex-ante' or 'Ex-post' before a risk and 'Rolling'
+# or 'Cumulative' before an alpha), then against whom ('by AFP', 'vs
+# benchmark') when the measure does not say it, then the form ('history',
+# 'summary', 'distribution', 'contributors', 'detail').
+#
 # A block that fails (no benchmark for the fund, no data in the window)
 # renders as a block that says why; the rest of the sheet still prints.
 #
@@ -50,6 +56,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from src.db.connection import get_connection
+from src.shared.env import optional
 from web.api.services import benchmarks, portfolios, risk, spp
 
 logger = logging.getLogger(__name__)
@@ -291,6 +298,42 @@ RISK_TOP_DEFAULT = 15
 RISK_TOP_MAX = 60
 
 
+# The levels of annualized tracking error a fund type is followed against,
+# in percent, live in this machine's .env and never in the code: they are
+# the house's own. One key per fund type, levels separated by commas
+# (TE_LIMITS_F<fund>=<low>,<high>); a fund without its key draws none.
+TE_LIMITS_KEY = "TE_LIMITS_F{}"
+
+
+def te_limits(fund, shown: bool = True) -> tuple[list[dict], str]:
+    """The rules of a tracking error chart at the limits of a fund type,
+    and the sentence for its note; nothing for a fund without them. A key
+    that cannot be read draws no rule and the note names it."""
+    if fund is None or not shown:
+        return [], ""
+    key = TE_LIMITS_KEY.format(fund)
+    raw = optional(key)
+    if not raw:
+        return [], ""
+    try:
+        levels = sorted({float(v) for v in raw.split(",")})
+        if not all(0 < v < 100 for v in levels):
+            raise ValueError
+    except ValueError:
+        return [], (f"Limits not drawn: {key} in the .env has to be percents separated by commas, "
+                    f"with a point for decimals.")
+    return ([{"axis": "y", "at": v, "label": f"limit {v:g}%", "limit": True, "strong": False}
+             for v in levels],
+            f"Tracking error limit{'s' if len(levels) > 1 else ''} of Fund {fund}: "
+            f"{' and '.join(f'{v:g}%' for v in levels)}.")
+
+
+def fund_type(portfolio: dict):
+    """The fund type one of the house's own accounts reads as (its code or
+    name ends in the number), or None. PURE."""
+    return next((f for f in range(10) if fund_portfolios([portfolio], f)), None)
+
+
 def risk_rows(base: dict, view: str) -> list[dict]:
     """
     The rows of one view of the Risk screen, largest contribution first
@@ -369,6 +412,13 @@ P_TOP = {"key": "top", "label": "Lines", "type": "count", "default": RISK_TOP_DE
 # assigned to the fund are rows of the table.
 P_BENCH_ROWS = {"key": "benchmark_rows", "label": "Benchmarks", "type": "choice", "default": "show",
                 "options": [["show", "Show"], ["hide", "Hide"]]}
+
+# Whether a tracking error chart draws the limits of its fund (te_limits).
+P_LIMITS = {"key": "limits", "label": "TE limits", "type": "choice", "default": "show",
+            "options": [["show", "Show"], ["hide", "Hide"]]}
+# Whose ex-post lines go next to the fund's ex-ante one.
+P_EX_POST_OF = {"key": "ex_post_of", "label": "Ex-post of", "type": "choice", "default": "house",
+                "options": [["house", "Our fund"], ["all", "Every AFP"]]}
 
 
 def catalog() -> list[dict]:
@@ -528,6 +578,20 @@ def _top(params: dict) -> int:
     return n
 
 
+def _limits(params: dict, fund) -> tuple[list[dict], str]:
+    """The limits a tracking error block draws, unless it hides them."""
+    shown = str(params.get("limits") or "show")
+    if shown not in ("show", "hide"):
+        raise BlockError("TE limits is Show or Hide.")
+    return te_limits(fund, shown == "show")
+
+
+def _note(*parts: str) -> dict:
+    """The note of a block out of the sentences that apply; none, no note."""
+    text = " ".join(p.strip() for p in parts if p)
+    return {"note": text} if text else {}
+
+
 def _line(name: str, points: list, house: bool = False, **more) -> dict:
     return {"name": name, "type": "line", "house": house,
             "x": [p[0] for p in points], "y": [p[1] for p in points], **more}
@@ -560,7 +624,7 @@ def _returns_table(ctx: Context, rows: list[dict], label_of, benchmarks: bool = 
     }
 
 
-@block("spp.returns_absolute", "SPP Unit Value", "table", "Returns by AFP",
+@block("spp.returns_absolute", "SPP Unit Value", "table", "Absolute returns by AFP",
        "The return of every AFP's fund (and of the benchmarks assigned to it) over the "
        "standard windows, at the control date.")
 def spp_returns_absolute(ctx: Context, params: dict) -> dict:
@@ -569,7 +633,7 @@ def spp_returns_absolute(ctx: Context, params: dict) -> dict:
     return out
 
 
-@block("spp.returns_relative", "SPP Unit Value", "table", "Relative returns",
+@block("spp.returns_relative", "SPP Unit Value", "table", "Relative returns by AFP",
        "The house fund's return and its difference against each competitor and each "
        "assigned benchmark, over the standard windows. The benchmarks can be left out.",
        params=[P_BENCH_ROWS])
@@ -598,7 +662,7 @@ def _fund_lines(ctx: Context, params: dict) -> tuple[list[dict], dt.date, str, s
     return lines, end, period, missing
 
 
-@block("spp.unit_value_chart", "SPP Unit Value", "chart", "Unit value, base 100",
+@block("spp.unit_value_chart", "SPP Unit Value", "chart", "Unit value by AFP",
        "The unit value of every AFP's fund and of the assigned benchmarks, rebased to 100 "
        "at the start of the period.", params=[P_PERIOD])
 def spp_unit_value_chart(ctx: Context, params: dict) -> dict:
@@ -615,7 +679,7 @@ def spp_unit_value_chart(ctx: Context, params: dict) -> dict:
             "y_title": "Base 100", "note": "Every line starts at 100 on the first date all of them have." + missing}
 
 
-@block("spp.alpha_chart", "SPP Unit Value", "chart", "Cumulative alpha",
+@block("spp.alpha_chart", "SPP Unit Value", "chart", "Cumulative alpha by AFP",
        "The house fund's cumulative return minus each competitor's and each assigned "
        "benchmark's, in basis points, over the period.", params=[P_PERIOD])
 def spp_alpha_chart(ctx: Context, params: dict) -> dict:
@@ -633,7 +697,7 @@ def spp_alpha_chart(ctx: Context, params: dict) -> dict:
             "note": "Above zero the house is ahead of that line since the start of the period." + missing}
 
 
-@block("spp.rank", "SPP Unit Value", "table", "Monthly rank",
+@block("spp.rank", "SPP Unit Value", "table", "Monthly rank by AFP",
        "The place of every AFP's fund among its competitors by monthly return, month by "
        "month, with the month to date first.",
        params=[{"key": "months", "label": "Months", "type": "months", "default": 12}])
@@ -663,7 +727,7 @@ def spp_rank(ctx: Context, params: dict) -> dict:
 
 # ---- Benchmarks --------------------------------------------------------------
 
-@block("bench.windows", "Benchmarks", "table", "Benchmark performance windows",
+@block("bench.windows", "Benchmarks", "table", "Performance vs benchmark",
        "The benchmark, the house fund and the fund's excess over the standard windows, "
        "with the tracking error, information ratio and beta of each window.", params=[P_BENCH])
 def bench_windows(ctx: Context, params: dict) -> dict:
@@ -697,7 +761,7 @@ def bench_windows(ctx: Context, params: dict) -> dict:
                     "the fund or the index has no data by its base date."}
 
 
-@block("bench.level_chart", "Benchmarks", "chart", "Benchmark vs fund",
+@block("bench.level_chart", "Benchmarks", "chart", "Unit value vs benchmark",
        "The benchmark's level next to the house fund it is assigned to, both rebased to "
        "100 at the start of the period.", params=[P_BENCH, P_PERIOD])
 def bench_level_chart(ctx: Context, params: dict) -> dict:
@@ -751,7 +815,7 @@ def bench_alpha_chart(ctx: Context, params: dict) -> dict:
             "note": "Above zero the fund is ahead of the benchmark since the start of the period."}
 
 
-@block("bench.risk", "Benchmarks", "stats", "Realized risk",
+@block("bench.risk", "Benchmarks", "stats", "Ex-post risk summary",
        "Volatility of the benchmark and of the house fund, tracking error and information "
        "ratio over the period, annualized from daily returns.", params=[P_BENCH, P_PERIOD])
 def bench_risk(ctx: Context, params: dict) -> dict:
@@ -797,10 +861,10 @@ def bench_composition(ctx: Context, params: dict) -> dict:
                      for c in v["constituents"]]}
 
 
-@block("bench.rolling_te", "Benchmarks", "chart", "Rolling tracking error",
+@block("bench.rolling_te", "Benchmarks", "chart", "Ex-post tracking error history",
        "The annualized tracking error of every AFP's fund against the benchmark over a "
        "moving window of daily returns, or with exponential weights (EWMA, λ 0.94).",
-       params=[P_BENCH, P_WEIGHTS, P_WINDOW_EQUAL, P_PERIOD])
+       params=[P_BENCH, P_WEIGHTS, P_WINDOW_EQUAL, P_PERIOD, P_LIMITS])
 def bench_rolling_te(ctx: Context, params: dict) -> dict:
     b = ctx.benchmark(params)
     start, end, period = ctx.span(params)
@@ -810,13 +874,14 @@ def bench_rolling_te(ctx: Context, params: dict) -> dict:
               for s in data["series"] if s["points"]]
     if not traces:
         raise BlockError(_too_short(method, window, period))
+    rules, limits = _limits(params, data["fund"])
     return {"kind": "chart", "traces": traces, "y_title": "Tracking error (annualized)",
-            "y_suffix": "%", "zero": True,
+            "y_suffix": "%", "zero": True, "rules": rules,
             "subtitle": f"Fund {data['fund']} vs {b['display_name']} · {weights} · {period}",
-            **({"note": _EWMA_NOTE} if method == "ewma" else {})}
+            **_note(limits, _EWMA_NOTE if method == "ewma" else "")}
 
 
-@block("bench.rolling_beta", "Benchmarks", "chart", "Rolling beta",
+@block("bench.rolling_beta", "Benchmarks", "chart", "Ex-post beta history",
        "The beta of every AFP's fund to the benchmark over a moving window of daily "
        "returns, or with exponential weights (EWMA, λ 0.94): 1 moves with the benchmark, "
        "under 1 moves less.",
@@ -891,7 +956,7 @@ def _sigma_rules(stats: dict, axis: str) -> list[dict]:
              "strong": k == 0} for k in steps]
 
 
-@block("bench.rolling_alpha", "Benchmarks", "chart", "Rolling alpha",
+@block("bench.rolling_alpha", "Benchmarks", "chart", "Rolling alpha history",
        "The house fund's return over a moving window minus that of the benchmark and of "
        "any other AFP picked, one line each; against a single one, with its mean and "
        "standard deviations.",
@@ -915,7 +980,7 @@ def bench_rolling_alpha(ctx: Context, params: dict) -> dict:
             "note": "Not annualized: what was won or lost in each window." + left_out}
 
 
-@block("bench.alpha_distribution", "Benchmarks", "chart", "Alpha distribution",
+@block("bench.alpha_distribution", "Benchmarks", "chart", "Rolling alpha distribution",
        "How the rolling alpha has been distributed over the period, and where the last "
        "figure stands in standard deviations; against several references, their "
        "distributions laid over each other.",
@@ -946,7 +1011,7 @@ def bench_alpha_distribution(ctx: Context, params: dict) -> dict:
     return out
 
 
-@block("bench.alpha_insight", "Benchmarks", "text", "Alpha insight",
+@block("bench.alpha_insight", "Benchmarks", "text", "Rolling alpha summary",
        "One sentence per reference: the current rolling alpha, how many standard "
        "deviations from its mean it stands and the share of dates at or below it.",
        params=[P_BENCH, P_AGAINST, P_WINDOW, P_PERIOD])
@@ -1007,7 +1072,7 @@ def _risk_figure(view: str, v, digits: int = 3) -> str:
 _RISK_PARAMS = [P_PORTFOLIO, P_BENCH, P_ESTIMATOR]
 
 
-@block("risk.summary", "Risk", "stats", "Ex-ante risk",
+@block("risk.summary", "Risk", "stats", "Ex-ante risk summary",
        "The fund's ex-ante tracking error against the benchmark at the control date, the same "
        "with the short-history names at zero volatility, its beta with the split of the "
        "tracking error it implies, its volatility, coverage and the NAV the model saw.",
@@ -1067,20 +1132,15 @@ _RISK_HISTORY_PARAMS = [P_PORTFOLIO, P_BENCH, P_ESTIMATOR, P_PERIOD]
 
 
 @block("risk.te_history", "Risk", "chart", "Ex-ante tracking error history",
-       "The stored history of the fund's ex-ante tracking error against the benchmark - the "
-       "weights of each date, the window ending on it - next to the same figure with the "
-       "short-history names at zero volatility.", params=_RISK_HISTORY_PARAMS)
+       "The stored history of the fund's ex-ante tracking error against the benchmark: the "
+       "weights of each date, the window ending on it.", params=[*_RISK_HISTORY_PARAMS, P_LIMITS])
 def risk_te_history(ctx: Context, params: dict) -> dict:
-    rows, _, _, subtitle, _ = _risk_history(ctx, params)
+    rows, fund, _, subtitle, _ = _risk_history(ctx, params)
     te = _stored(rows, "te", "The tracking error")
-    zero = [h for h in rows if h.get("te_zero_vol") is not None]
-    traces = [_line("Tracking error", [[h["date"], h["te"] * 100] for h in te], True, short="TE")]
-    if zero:
-        traces.append(_line("Short history at zero vol", [[h["date"], h["te_zero_vol"] * 100] for h in zero],
-                            short="Zero vol", dash="dot"))
-    return {"kind": "chart", "subtitle": subtitle, "traces": traces,
-            "y_title": "Tracking error (annualized)", "y_suffix": "%",
-            "note": "The gap between the two lines is what rests on the backfill of short histories."}
+    rules, limits = _limits(params, fund_type(fund))
+    return {"kind": "chart", "subtitle": subtitle,
+            "traces": [_line("Tracking error", [[h["date"], h["te"] * 100] for h in te], True, short="TE")],
+            "y_title": "Tracking error (annualized)", "y_suffix": "%", "rules": rules, **_note(limits)}
 
 
 @block("risk.vol_history", "Risk", "chart", "Ex-ante volatility history",
@@ -1111,7 +1171,87 @@ def risk_beta_history(ctx: Context, params: dict) -> dict:
             "rules": [{"axis": "y", "at": 1.0, "label": "beta 1", "strong": False}]}
 
 
-@block("risk.contributors", "Risk", "chart", "Risk contributors",
+def _ante_and_post(ctx: Context, params: dict, field: str, what: str, rolling, scale: float) -> dict:
+    """
+    The fund's stored ex-ante history of one measure and the ex-post
+    (rolling) one against the same benchmark, in one chart. A side that
+    cannot be read is left out and the note says why; without both, the
+    block is an error. `field`: the measure in the stored rows; `rolling`:
+    the Benchmarks service that gives the ex-post lines. Returns {"traces",
+    "subtitle", "said", "type"}; `type` is the fund type both sides are of,
+    None when they differ or it is not known.
+    """
+    bench = ctx.benchmark(params)
+    start, end, period = ctx.span(params)
+    estimator, _ = _estimator(params)
+    method, window, weights = _weights(params)
+    whose = str(params.get("ex_post_of") or "house")
+    if whose not in ("house", "all"):
+        raise BlockError("Ex-post of is Our fund or Every AFP.")
+    traces, lacking, fund, kind = [], [], None, None
+
+    try:
+        rows, fund, *_ = _risk_history(ctx, params)
+        stored = _stored(rows, field, what)
+        kind = fund_type(fund)
+        own = fund.get("portfolio_type") == "own_account"
+        traces.append(_line(f"Ex-ante · {_risk_name(fund)}", [[h["date"], h[field] * scale] for h in stored],
+                            own, short="Ex-ante", dash="dash", **({"color_of": ctx.house} if own else {})))
+    except BlockError as exc:
+        lacking.append(f"Ex-ante not drawn: {exc}")
+
+    data = rolling(bench["procode"], window, start, end, method)
+    lines = [s for s in data["series"] if s["points"] and (whose == "all" or s["house"])]
+    for s in lines:
+        traces.append(_line(f"Ex-post · {s['afp']} F{data['fund']}", [[d, v * scale] for d, v in s["points"]],
+                            s["house"], color_of=s["afp"],
+                            short="Ex-post" if whose == "house" else short_afp(s["afp"])))
+    if not lines:
+        lacking.append("Ex-post not drawn: " + (
+            f"{bench['display_name']} is not assigned to a fund." if data["fund"] is None
+            else _too_short(method, window, period)))
+    if not traces:
+        raise BlockError(" ".join(lacking))
+
+    differ = kind is not None and data["fund"] is not None and kind != data["fund"]
+    if differ:
+        lacking.append(f"The two sides are of different funds: {_risk_name(fund)} and Fund {data['fund']}.")
+    return {"traces": traces,
+            "type": None if differ else (data["fund"] if kind is None else kind),
+            "said": " ".join(["Ex-ante (dashed): the risk of the portfolio held at each date. Ex-post "
+                              "(solid): what the fund's returns realized.", *lacking]),
+            "subtitle": f"{_risk_name(fund) if fund else 'Fund ' + str(data['fund'])} vs {bench['display_name']}"
+                        f" · ex-ante {RISK_ESTIMATORS[estimator]} · ex-post {weights} · {period}"}
+
+
+_ANTE_AND_POST_PARAMS = [P_PORTFOLIO, P_BENCH, P_ESTIMATOR, P_WEIGHTS, P_WINDOW_EQUAL, P_EX_POST_OF, P_PERIOD]
+
+
+@block("risk.te_ante_post", "Risk", "chart", "Ex-ante and ex-post tracking error history",
+       "The fund's stored ex-ante tracking error next to the ex-post one of its daily returns, "
+       "against the same benchmark; the ex-post of every AFP can be drawn too.",
+       params=[*_ANTE_AND_POST_PARAMS, P_LIMITS])
+def risk_te_ante_post(ctx: Context, params: dict) -> dict:
+    both = _ante_and_post(ctx, params, "te", "The tracking error", benchmarks.rolling_te, 100)
+    rules, limits = _limits(params, both["type"])
+    return {"kind": "chart", "subtitle": both["subtitle"], "traces": both["traces"], "rules": rules,
+            "y_title": "Tracking error (annualized)", "y_suffix": "%", "zero": True,
+            **_note(limits, both["said"])}
+
+
+@block("risk.beta_ante_post", "Risk", "chart", "Ex-ante and ex-post beta history",
+       "The fund's stored ex-ante beta next to the ex-post one of its daily returns, against "
+       "the same benchmark; the ex-post of every AFP can be drawn too.",
+       params=_ANTE_AND_POST_PARAMS)
+def risk_beta_ante_post(ctx: Context, params: dict) -> dict:
+    both = _ante_and_post(ctx, params, "beta", "Beta", benchmarks.rolling_beta, 1)
+    return {"kind": "chart", "subtitle": both["subtitle"], "traces": both["traces"],
+            "y_title": "Beta to the benchmark",
+            "rules": [{"axis": "y", "at": 1.0, "label": "beta 1", "strong": False}],
+            **_note(both["said"])}
+
+
+@block("risk.contributors", "Risk", "chart", "Ex-ante risk contributors",
        "The largest contributors to the fund's ex-ante tracking error (on active weights or "
        "versus the benchmark), to its beta or to its volatility, at the control date.",
        params=[*_RISK_PARAMS, P_RISK_VIEW, P_TOP])
@@ -1137,7 +1277,7 @@ def risk_contributors(ctx: Context, params: dict) -> dict:
                     f"of them the contributions sum to the fund's {spec['of']}."}
 
 
-@block("risk.detail", "Risk", "table", "Risk detail",
+@block("risk.detail", "Risk", "table", "Ex-ante risk detail",
        "The detail table of the Risk screen for one view - weights of the fund and of the "
        "benchmark, the active weight, what the view measures per asset and its contribution - "
        "for the largest contributors, with the rest in one line and the total.",

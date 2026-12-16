@@ -25,6 +25,8 @@ const SCREEN_EXTRA = ['#E83224', '#4C8DF6', '#E0A030', '#2DD4A0'];
 // Bars (contributions by asset) are of no AFP: one calm tone, the Risk
 // screen's blue, darker on paper.
 const BAR_INK = { screen: '#5B8CFF', paper: '#3b6fb6' };
+// The limits of a tracking error: amber, a color no AFP has.
+const LIMIT_INK = { screen: '#E0A030', paper: '#b07a1c' };
 // The longest asset name written whole next to its bar.
 const BAR_LABEL = { wide: 30, compact: 18 };
 // On paper a line that is not an AFP (a benchmark) goes dark: the AFPs keep
@@ -109,16 +111,18 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
   // Where the last figure stands: in its reference's color when it names
   // one, else in the house's.
   const nowColor = (r) => (referenced(r) ? colorFor(r) : (paper ? PAPER_HOUSE : SCREEN_EXTRA[0]));
+  const limitColor = paper ? LIMIT_INK.paper : LIMIT_INK.screen;
   const shapes = rules.map((r) => {
     const line = r.now
       ? { color: nowColor(r), width: paper ? 3.5 : 2.4 }
+      : r.limit ? { color: limitColor, width: paper ? 2.4 : 1.5, dash: 'dot' }
       : { color: t.muted, width: r.strong ? (paper ? 2 : 1.4) : (paper ? 1.5 : 1), dash: r.strong ? 'solid' : 'dot' };
     return r.axis === 'x'
       ? { type: 'line', yref: 'paper', y0: 0, y1: 1, xref: 'x', x0: r.at, x1: r.at, line }
       : { type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: r.at, y1: r.at, line };
   });
   const annotations = rules.map((r) => {
-    const font = { size: r.now ? size + 1 : size, color: r.now ? nowColor(r) : t.muted };
+    const font = { size: r.now ? size + 1 : size, color: r.now ? nowColor(r) : r.limit ? limitColor : t.muted };
     if (r.axis !== 'x') {
       // On the left, over its rule: the right margin belongs to the labels
       // at the end of the lines.

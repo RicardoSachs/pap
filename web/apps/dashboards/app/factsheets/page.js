@@ -347,7 +347,7 @@ export default function FactsheetsPage() {
                   )}
                   {spec?.params.length > 0 && (
                     <div className="controls fs-item-params">
-                      {spec.params.map((p) => (
+                      {spec.params.filter((p) => !p.unless || b.params[p.unless[0]] !== p.unless[1]).map((p) => (
                         <ParamInput key={p.key} spec={p} value={b.params[p.key]} periods={periods}
                           benchmarks={benchmarks} rivals={rivals} portfolios={portfolios}
                           onChange={(v) => editBlock(b.id, { params: { ...b.params, [p.key]: v } })} />

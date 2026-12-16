@@ -215,6 +215,101 @@ def test_the_rolling_beta_needs_a_whole_window_and_an_index_that_moves():
     assert rolling_beta_series(_levels(np.zeros(40)), _levels(r), 20).empty
 
 
+def _weighted(r_f, r_b, n):
+    """Tracking error (per day) and beta of the last `n` returns with
+    weights 0.94^age, written out by hand."""
+    w = np.array([0.94 ** age for age in range(n)])[::-1]
+    w /= w.sum()
+    f, b = r_f[-n:], r_b[-n:]
+    a = f - b
+    te = np.sqrt(np.sum(w * (a - np.sum(w * a)) ** 2))
+    x = b - np.sum(w * b)
+    return te, np.sum(w * x * (f - np.sum(w * f))) / np.sum(w * x * x)
+
+
+def test_the_ewma_measures_weigh_each_day_094_times_the_next():
+    from web.api.services import benchmarks as svc
+
+    rng = np.random.default_rng(19)
+    r_b = rng.normal(0.0, 0.01, 200)
+    r_f = 0.9 * r_b + rng.normal(0.0, 0.003, 200)
+    bench, fund = _levels(r_b), _levels(r_f)
+    days = list(bench.index)
+    te, beta = svc.ewma_tracking_error(bench, fund), svc.ewma_beta(bench, fund)
+    # The first figure comes with 60 returns; from 120 on, the last 120 count.
+    for line in (te, beta):
+        assert len(line) == 141 and line.index[0] == days[60] and line.index[-1] == days[-1]
+    for end, n in ((60, 60), (100, 100), (200, 120)):
+        day_te, day_beta = _weighted(r_f[:end], r_b[:end], n)
+        assert te[days[end]] == pytest.approx(day_te * np.sqrt(365.25))
+        assert beta[days[end]] == pytest.approx(day_beta)
+
+
+def test_the_ewma_reacts_to_the_last_days_more_than_the_window():
+    from web.api.services import benchmarks as svc
+
+    rng = np.random.default_rng(23)
+    r_b = rng.normal(0.0, 0.01, 150)
+    noise = np.concatenate([rng.normal(0.0, 0.001, 140), rng.normal(0.0, 0.01, 10)])
+    bench, fund = _levels(r_b), _levels(r_b + noise)
+    assert svc.ewma_tracking_error(bench, fund).iloc[-1] > svc.rolling_tracking_error(bench, fund, 60).iloc[-1]
+    # A constant excess is no tracking error, and a scaled index has its beta.
+    assert svc.ewma_tracking_error(bench, _levels(r_b + 0.0001)).max() == pytest.approx(0.0, abs=1e-9)
+    assert svc.ewma_beta(bench, _levels(1.3 * r_b)).to_numpy() == pytest.approx(1.3)
+
+
+def test_the_ewma_needs_sixty_common_returns_and_an_index_that_moves():
+    from web.api.services import benchmarks as svc
+
+    r = np.tile([0.01, -0.01], 30)
+    assert len(svc.ewma_beta(_levels(r), _levels(r))) == 1
+    assert svc.ewma_tracking_error(_levels(r[:-1]), _levels(r[:-1])).empty
+    assert svc.ewma_tracking_error(_levels(r), _levels(r).iloc[::2]).empty
+    assert svc.ewma_beta(_levels(np.zeros(60)), _levels(r)).empty
+    assert svc.ewma_beta(_levels([]), _levels([])).empty
+
+
+def test_the_method_picks_the_measure_and_the_history_it_reads(monkeypatch):
+    from contextlib import nullcontext
+
+    from web.api.services import benchmarks as svc
+
+    rng = np.random.default_rng(29)
+    r_b = rng.normal(0.0, 0.01, 500)
+    bench = _levels(r_b, dt.date(2025, 1, 1))
+    fund = _levels(r_b + rng.normal(0.0, 0.002, 500), dt.date(2025, 1, 1))
+    read = []
+
+    def levels(procode, a=None, b=None):
+        read.append(a)
+        days = [d for d in bench.index if a is None or d >= a]
+        return pd.DataFrame({"date": days, "level": [bench[d] for d in days]})
+
+    monkeypatch.setattr(svc, "get_connection", lambda: nullcontext())
+    monkeypatch.setattr(svc.definitions, "benchmark_by_procode", lambda conn, procode: {
+        "portfolio_type": svc.definitions.PORTFOLIO_TYPE, "assigned_procode": "X"})
+    monkeypatch.setattr(svc, "_fund_of", lambda procode: 3)
+    monkeypatch.setattr(svc, "levels", levels)
+    monkeypatch.setattr(svc.spp, "house", lambda: "HOUSE")
+    monkeypatch.setattr(svc.spp, "_registry", lambda metrics, funds: [{"afp": "HOUSE", "series_id": 1}])
+    monkeypatch.setattr(svc.spp, "_prices", lambda reg, a=None, b=None: pd.DataFrame(
+        {"series_id": 1, "date": list(fund.index), "price": fund.to_numpy()}))
+
+    start = dt.date(2026, 3, 1)
+    equal = svc.rolling_te("IDX", 5, start)
+    ewma = svc.rolling_te("IDX", 5, start, method="ewma")
+    assert (equal["method"], equal["window"]) == ("equal", 5)
+    assert (ewma["method"], ewma["window"]) == ("ewma", svc.EWMA_HISTORY)
+    assert ewma["series"][0]["points"][0][0] == "2026-03-01"
+    # A date reads the same whatever the period shown.
+    whole = dict(svc.ewma_tracking_error(bench, fund).items())
+    assert ewma["series"][0]["points"][0][1] == pytest.approx(whole[start], rel=1e-12)
+    assert read[1] < read[0]
+    assert svc.rolling_beta("IDX", 5, start, method="ewma")["series"][0]["points"]
+    with pytest.raises(ValueError, match="not a weighting"):
+        svc.rolling_te("IDX", 5, start, method="other")
+
+
 def test_the_rolling_alpha_is_the_difference_of_the_two_window_returns():
     from web.api.services.benchmarks import rolling_alpha_series
 

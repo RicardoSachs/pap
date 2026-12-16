@@ -345,6 +345,13 @@ P_PERIOD = {"key": "period", "label": "Period", "type": "period", "default": "YT
 P_BENCH = {"key": "benchmark", "label": "Benchmark", "type": "benchmark", "default": ""}
 P_WINDOW = {"key": "window", "label": "Window (days)", "type": "window",
             "default": benchmarks.ROLLING_WINDOW_DEFAULT}
+# The weights of the rolling tracking error and beta. `unless` hides the
+# window in the editor while the named parameter has that value: the
+# exponential weights do not use it.
+ROLLING_WEIGHTS = {"equal": "Equal weights", "ewma": f"EWMA · λ {benchmarks.EWMA_LAMBDA}"}
+P_WEIGHTS = {"key": "method", "label": "Weights", "type": "choice", "default": "equal",
+             "options": [[k, v] for k, v in ROLLING_WEIGHTS.items()]}
+P_WINDOW_EQUAL = {**P_WINDOW, "unless": ["method", "ewma"]}
 # One reference or several, as one plain value: their keys ('benchmark',
 # AFP names) joined by commas.
 P_AGAINST = {"key": "against", "label": "Against", "type": "against",
@@ -478,6 +485,28 @@ def _window(params: dict) -> int:
         raise BlockError(f"The window goes from {benchmarks.ROLLING_WINDOW_MIN} "
                          f"to {benchmarks.ROLLING_WINDOW_MAX} days.")
     return n
+
+
+def _weights(params: dict) -> tuple[str, int, str]:
+    """How a rolling block weighs its returns: the method, the window and
+    both in words for the subtitle."""
+    method = str(params.get("method") or "equal")
+    if method not in ROLLING_WEIGHTS:
+        raise BlockError(f"'{method}' is not a weighting of the rolling charts.")
+    if method == "ewma":
+        return method, benchmarks.EWMA_HISTORY, ROLLING_WEIGHTS[method]
+    window = _window(params)
+    return method, window, f"{window}-day window"
+
+
+def _too_short(method: str, window: int, period: str) -> str:
+    return (f"Not enough common history in {period}: the exponential weights need "
+            f"{benchmarks.EWMA_MIN_RETURNS} daily returns." if method == "ewma"
+            else f"Not enough common history for a window of {window} days in {period}.")
+
+
+_EWMA_NOTE = ("Each day weighs 0.94 times the next one (a half-life of 11.2 days): the last "
+              "weeks count the most.")
 
 
 def _estimator(params: dict) -> tuple[str, float | None]:
@@ -770,38 +799,42 @@ def bench_composition(ctx: Context, params: dict) -> dict:
 
 @block("bench.rolling_te", "Benchmarks", "chart", "Rolling tracking error",
        "The annualized tracking error of every AFP's fund against the benchmark over a "
-       "moving window of daily returns.", params=[P_BENCH, P_WINDOW, P_PERIOD])
+       "moving window of daily returns, or with exponential weights (EWMA, λ 0.94).",
+       params=[P_BENCH, P_WEIGHTS, P_WINDOW_EQUAL, P_PERIOD])
 def bench_rolling_te(ctx: Context, params: dict) -> dict:
     b = ctx.benchmark(params)
     start, end, period = ctx.span(params)
-    window = _window(params)
-    data = benchmarks.rolling_te(b["procode"], window, start, end)
+    method, window, weights = _weights(params)
+    data = benchmarks.rolling_te(b["procode"], window, start, end, method)
     traces = [_line(s["afp"], [[d, v * 100] for d, v in s["points"]], s["house"], short=short_afp(s["afp"]))
               for s in data["series"] if s["points"]]
     if not traces:
-        raise BlockError(f"Not enough common history for a window of {window} days in {period}.")
+        raise BlockError(_too_short(method, window, period))
     return {"kind": "chart", "traces": traces, "y_title": "Tracking error (annualized)",
             "y_suffix": "%", "zero": True,
-            "subtitle": f"Fund {data['fund']} vs {b['display_name']} · {window}-day window · {period}"}
+            "subtitle": f"Fund {data['fund']} vs {b['display_name']} · {weights} · {period}",
+            **({"note": _EWMA_NOTE} if method == "ewma" else {})}
 
 
 @block("bench.rolling_beta", "Benchmarks", "chart", "Rolling beta",
        "The beta of every AFP's fund to the benchmark over a moving window of daily "
-       "returns: 1 moves with the benchmark, under 1 moves less.",
-       params=[P_BENCH, P_WINDOW, P_PERIOD])
+       "returns, or with exponential weights (EWMA, λ 0.94): 1 moves with the benchmark, "
+       "under 1 moves less.",
+       params=[P_BENCH, P_WEIGHTS, P_WINDOW_EQUAL, P_PERIOD])
 def bench_rolling_beta(ctx: Context, params: dict) -> dict:
     b = ctx.benchmark(params)
     start, end, period = ctx.span(params)
-    window = _window(params)
-    data = benchmarks.rolling_beta(b["procode"], window, start, end)
+    method, window, weights = _weights(params)
+    data = benchmarks.rolling_beta(b["procode"], window, start, end, method)
     traces = [_line(s["afp"], s["points"], s["house"], short=short_afp(s["afp"]))
               for s in data["series"] if s["points"]]
     if not traces:
-        raise BlockError(f"Not enough common history for a window of {window} days in {period}.")
+        raise BlockError(_too_short(method, window, period))
     return {"kind": "chart", "traces": traces, "y_title": "Beta to the benchmark",
             "rules": [{"axis": "y", "at": 1.0, "label": "beta 1", "strong": False}],
-            "subtitle": f"Fund {data['fund']} vs {b['display_name']} · {window}-day window · {period}",
-            "note": "The slope of each fund's daily returns on the benchmark's, on the dates both quote."}
+            "subtitle": f"Fund {data['fund']} vs {b['display_name']} · {weights} · {period}",
+            "note": "The slope of each fund's daily returns on the benchmark's, on the dates both quote."
+                    + (f" {_EWMA_NOTE}" if method == "ewma" else "")}
 
 
 def against_keys(params: dict) -> list[str]:

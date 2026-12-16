@@ -14,7 +14,7 @@
 // error, information ratio and beta of each window; and last, the rolling
 // tracking error and the rolling beta of every AFP's fund of that type
 // against the index, each over a window of daily returns the operator
-// types, and the rolling alpha of the house fund against the index and
+// types or with exponential weights (EWMA, lambda 0.94), and the rolling alpha of the house fund against the index and
 // any of the other AFPs - one line and one distribution per reference
 // picked, laid over each other - with where the last figure stands.
 //
@@ -48,6 +48,11 @@ const METHODS = {
 const ROLLING_DEFAULT = 60;
 const ROLLING_MIN = 5;
 const ROLLING_MAX = 2520;
+// The weights of those returns in the rolling tracking error and beta: the
+// same for all, or exponential (RiskMetrics), which uses no window.
+const WEIGHTS = [['Equal weights', 'equal'], ['EWMA 0.94', 'ewma']];
+const EWMA_TEXT = 'Each day weighs 0.94 times the next one (a half-life of 11.2 days), so the last weeks '
+  + 'count the most and there is no window to choose. A line starts once it has 60 daily returns.';
 const RETURN_WINDOWS = [['MTD', 'mtd'], ['YTD', 'ytd'], ['FY', 'fy'], ['1Y', 1], ['3Y', 3], ['5Y', 5]];
 // One color per constituent, in the order of the table; the index keeps
 // its black. Past the last one they come round again.
@@ -133,6 +138,8 @@ export default function BenchmarksPanelPage() {
   const [rollText, setRollText] = useState(String(ROLLING_DEFAULT));
   const [rollWindow, setRollWindow] = useState(ROLLING_DEFAULT);
   const [rolling, setRolling] = useState(null);
+  const [rollMethod, setRollMethod] = useState('equal');
+  const rollEwma = rollMethod === 'ewma';
   const rollValid = /^\d+$/.test(rollText.trim())
     && Number(rollText) >= ROLLING_MIN && Number(rollText) <= ROLLING_MAX;
   useEffect(() => {
@@ -143,6 +150,8 @@ export default function BenchmarksPanelPage() {
 
   // Rolling beta of every AFP: its own window.
   const betaWin = useWindowInput();
+  const [betaMethod, setBetaMethod] = useState('equal');
+  const betaEwma = betaMethod === 'ewma';
   const [betas, setBetas] = useState(null);
 
   // Rolling alpha of the house fund: its own window, and the references it
@@ -273,12 +282,12 @@ export default function BenchmarksPanelPage() {
     if (!selected || !from || !to) { setRolling(null); return undefined; }
     let live = true;
     setRolling(null);
-    const q = new URLSearchParams({ window: String(rollWindow), from, to });
+    const q = new URLSearchParams({ method: rollMethod, window: String(rollWindow), from, to });
     apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/rolling-te?${q}`)
       .then((j) => { if (live) setRolling(j); })
       .catch(() => { if (live) setRolling({ series: [] }); });
     return () => { live = false; };
-  }, [selected, from, to, rollWindow]);
+  }, [selected, from, to, rollWindow, rollMethod]);
 
   const rollTraces = useMemo(() => (rolling?.series || []).filter((s) => s.points.length).map((s) => ({
     x: s.points.map((p) => p[0]), y: s.points.map((p) => p[1] * 100),
@@ -292,12 +301,12 @@ export default function BenchmarksPanelPage() {
     if (!selected || !from || !to) { setBetas(null); return undefined; }
     let live = true;
     setBetas(null);
-    const q = new URLSearchParams({ window: String(betaWin.value), from, to });
+    const q = new URLSearchParams({ method: betaMethod, window: String(betaWin.value), from, to });
     apiGet(`/api/benchmarks/${encodeURIComponent(selected)}/rolling-beta?${q}`)
       .then((j) => { if (live) setBetas(j); })
       .catch(() => { if (live) setBetas({ series: [] }); });
     return () => { live = false; };
-  }, [selected, from, to, betaWin.value]);
+  }, [selected, from, to, betaWin.value, betaMethod]);
 
   const betaTraces = useMemo(() => (betas?.series || []).filter((s) => s.points.length).map((s) => ({
     x: s.points.map((p) => p[0]), y: s.points.map((p) => p[1]),
@@ -801,16 +810,21 @@ export default function BenchmarksPanelPage() {
           <div className="panel-title" style={{ margin: 0 }}>
             Rolling tracking error{fund != null ? ` · Fund ${fund}` : ''} vs {current?.display_name || '—'}</div>
           <div className="bm-roll-tools">
-            <label htmlFor="bm-roll-window">Window (days)</label>
-            <input id="bm-roll-window" className={`date-input${rollValid ? '' : ' bm-roll-bad'}`}
-              type="number" min={ROLLING_MIN} max={ROLLING_MAX} step="1" value={rollText}
-              title={`Daily returns in each window, ${ROLLING_MIN} to ${nInt(ROLLING_MAX)}`}
-              onChange={(e) => setRollText(e.target.value)} />
+            <SppSeg items={WEIGHTS} value={rollMethod} onChange={setRollMethod} />
+            {!rollEwma && (
+              <>
+                <label htmlFor="bm-roll-window">Window (days)</label>
+                <input id="bm-roll-window" className={`date-input${rollValid ? '' : ' bm-roll-bad'}`}
+                  type="number" min={ROLLING_MIN} max={ROLLING_MAX} step="1" value={rollText}
+                  title={`Daily returns in each window, ${ROLLING_MIN} to ${nInt(ROLLING_MAX)}`}
+                  onChange={(e) => setRollText(e.target.value)} />
+              </>
+            )}
             <DataDownload traces={rollTraces}
-              name={fileName(`${title} · rolling tracking error ${rollWindow}d · ${windowLabel}`)} />
+              name={fileName(`${title} · rolling tracking error ${rollEwma ? 'ewma 0.94' : `${rollWindow}d`} · ${windowLabel}`)} />
           </div>
         </div>
-        {!rollValid && (
+        {!rollEwma && !rollValid && (
           <p className="page-sub neg" style={{ margin: '6px 0 0', textAlign: 'right' }}>
             The window is a whole number of days between {ROLLING_MIN} and {nInt(ROLLING_MAX)}
             {rollTraces.length ? `; still showing ${nInt(rollWindow)}.` : '.'}</p>
@@ -829,10 +843,16 @@ export default function BenchmarksPanelPage() {
               }}
             />
             <p className="page-sub dim" style={{ margin: '6px 0 0' }}>
-              Each point is the tracking error of that AFP's Fund {fund} against the index over
-              the {nInt(rollWindow)} daily returns ending on that date, annualized; on the dates both
-              quote. {windowLabel} shown: the series are read from further back, so the first date
-              already has its whole window. A line starts where its first full window ends.
+              {rollEwma ? (
+                <>Each point is the annualized tracking error of that AFP's Fund {fund} against the index with
+                  exponential weights on the daily returns up to that date; on the dates both
+                  quote. {EWMA_TEXT}</>
+              ) : (
+                <>Each point is the tracking error of that AFP's Fund {fund} against the index over
+                  the {nInt(rollWindow)} daily returns ending on that date, annualized; on the dates both
+                  quote. {windowLabel} shown: the series are read from further back, so the first date
+                  already has its whole window. A line starts where its first full window ends.</>
+              )}
             </p>
           </>
         ) : !selected
@@ -841,7 +861,9 @@ export default function BenchmarksPanelPage() {
             ? <div className="loading">Loading…</div>
             : fund == null
               ? <p className="page-sub dim">The index is not assigned to a fund: assign it in <b>Registry</b> to compare it with the AFPs' funds.</p>
-              : <p className="page-sub dim">Not enough common history for a window of {nInt(rollWindow)} days in this period: shorten the window or pick a longer period.</p>}
+              : <p className="page-sub dim">{rollEwma
+                ? 'Not enough common history in this period: the exponential weights need 60 daily returns.'
+                : `Not enough common history for a window of ${nInt(rollWindow)} days in this period: shorten the window or pick a longer period.`}</p>}
       </div>
 
       <div className="panel">
@@ -849,16 +871,21 @@ export default function BenchmarksPanelPage() {
           <div className="panel-title" style={{ margin: 0 }}>
             Rolling beta{fund != null ? ` · Fund ${fund}` : ''} vs {current?.display_name || '—'}</div>
           <div className="bm-roll-tools">
-            <label htmlFor="bm-beta-window">Window (days)</label>
-            <input id="bm-beta-window" className={`date-input${betaWin.valid ? '' : ' bm-roll-bad'}`}
-              type="number" min={ROLLING_MIN} max={ROLLING_MAX} step="1" value={betaWin.text}
-              title={`Daily returns in each window, ${ROLLING_MIN} to ${nInt(ROLLING_MAX)}`}
-              onChange={(e) => betaWin.setText(e.target.value)} />
+            <SppSeg items={WEIGHTS} value={betaMethod} onChange={setBetaMethod} />
+            {!betaEwma && (
+              <>
+                <label htmlFor="bm-beta-window">Window (days)</label>
+                <input id="bm-beta-window" className={`date-input${betaWin.valid ? '' : ' bm-roll-bad'}`}
+                  type="number" min={ROLLING_MIN} max={ROLLING_MAX} step="1" value={betaWin.text}
+                  title={`Daily returns in each window, ${ROLLING_MIN} to ${nInt(ROLLING_MAX)}`}
+                  onChange={(e) => betaWin.setText(e.target.value)} />
+              </>
+            )}
             <DataDownload traces={betaTraces}
-              name={fileName(`${title} · rolling beta ${betaWin.value}d · ${windowLabel}`)} />
+              name={fileName(`${title} · rolling beta ${betaEwma ? 'ewma 0.94' : `${betaWin.value}d`} · ${windowLabel}`)} />
           </div>
         </div>
-        {!betaWin.valid && (
+        {!betaEwma && !betaWin.valid && (
           <p className="page-sub neg" style={{ margin: '6px 0 0', textAlign: 'right' }}>
             The window is a whole number of days between {ROLLING_MIN} and {nInt(ROLLING_MAX)}
             {betaTraces.length ? `; still showing ${nInt(betaWin.value)}.` : '.'}</p>
@@ -879,11 +906,13 @@ export default function BenchmarksPanelPage() {
               }}
             />
             <p className="page-sub dim" style={{ margin: '6px 0 0' }}>
-              Each point is the beta of that AFP's Fund {fund} to the index over the {nInt(betaWin.value)} daily
-              returns ending on that date: the slope of the fund's daily returns on the index's, on the
+              Each point is the beta of that AFP's Fund {fund} to the index {betaEwma
+                ? 'with exponential weights on the daily returns up to that date'
+                : `over the ${nInt(betaWin.value)} daily returns ending on that date`}: the slope of the
+              fund's daily returns on the index's, on the
               dates both quote. At 1 (the dotted rule) the fund moves with the index; under 1 it moves
-              less than the index, over 1 more. {windowLabel} shown: the series are read from further
-              back, so the first date already has its whole window.
+              less than the index, over 1 more. {betaEwma ? EWMA_TEXT
+                : `${windowLabel} shown: the series are read from further back, so the first date already has its whole window.`}
             </p>
           </>
         ) : !selected
@@ -892,7 +921,9 @@ export default function BenchmarksPanelPage() {
             ? <div className="loading">Loading…</div>
             : fund == null
               ? <p className="page-sub dim">The index is not assigned to a fund: assign it in <b>Registry</b> to compare it with the AFPs' funds.</p>
-              : <p className="page-sub dim">Not enough common history for a window of {nInt(betaWin.value)} days in this period: shorten the window or pick a longer period.</p>}
+              : <p className="page-sub dim">{betaEwma
+                ? 'Not enough common history in this period: the exponential weights need 60 daily returns.'
+                : `Not enough common history for a window of ${nInt(betaWin.value)} days in this period: shorten the window or pick a longer period.`}</p>}
       </div>
 
       <div className="panel">

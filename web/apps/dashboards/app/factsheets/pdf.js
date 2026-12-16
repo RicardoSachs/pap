@@ -28,7 +28,7 @@ const HOUSE_SHADE = [253, 238, 236];
 const PT = 0.3528;                         // one point in millimetres
 
 const latin1 = (t) => String(t ?? '')
-  .replace(/−/g, '-').replace(/→/g, '->').replace(/σ/g, ' sd').replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+  .replace(/−/g, '-').replace(/→/g, '->').replace(/σ/g, ' sd').replace(/λ/g, 'lambda').replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
   .replace(/[–—]/g, '-').replace(/…/g, '...').replace(/[^\x00-\xFF]/g, '?');
 
 /** Blocks in the rows they print in: the six-column rule of the sheet. */

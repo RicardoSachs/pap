@@ -590,6 +590,18 @@ def risk(procode: str, date_from=None, date_to=None) -> dict | None:
 ROLLING_WINDOW_DEFAULT = 60
 ROLLING_WINDOW_MIN, ROLLING_WINDOW_MAX = 5, 2520
 
+# How the daily returns behind each point are weighted: all the same over
+# the window asked for, or exponentially (RiskMetrics, lambda 0.94: each
+# day weighs 0.94 times the next one, a half-life of 11.2 days). The
+# exponential weights need no window - what is old fades by itself - so
+# they run over a fixed stretch of returns, long enough for what is left
+# out to weigh 0.06%, and a date's figure does not depend on the period
+# shown. A line starts once the returns it has carry 97.6% of the weight.
+ROLLING_METHODS = ("equal", "ewma")
+EWMA_LAMBDA = 0.94
+EWMA_HISTORY = 120
+EWMA_MIN_RETURNS = 60
+
 
 def rolling_tracking_error(bench: pd.Series, fund: pd.Series, window: int) -> pd.Series:
     """
@@ -635,32 +647,98 @@ def rolling_beta_series(bench: pd.Series, fund: pd.Series, window: int) -> pd.Se
     return pd.Series(beta.to_numpy(dtype=float), index=list(beta.index))
 
 
+def _ewma(bench: pd.Series, fund: pd.Series, history: int, measure) -> pd.Series:
+    """
+    `measure`(fund returns, index returns, weights, returns per year) at
+    each date, over the last `history` daily log returns up to it (fewer
+    at the start of the series, never under EWMA_MIN_RETURNS), on the
+    dates BOTH series quote. The weights sum to 1, the last return's the
+    largest. A date whose measure is None has no figure. PURE.
+    """
+    both = pd.concat([bench.rename("b"), fund.rename("f")], axis=1, join="inner").dropna()
+    both = both[(both["b"] > 0) & (both["f"] > 0)].sort_index()
+    r = np.log(both).diff().iloc[1:]
+    r_b, r_f, dates = r["b"].to_numpy(), r["f"].to_numpy(), list(both.index)
+    weights = EWMA_LAMBDA ** np.arange(history - 1, -1, -1)
+    out = {}
+    for end in range(EWMA_MIN_RETURNS, len(r) + 1):
+        first = max(0, end - history)
+        # Returns first .. end-1 run from the level at dates[first] to the
+        # one at dates[end].
+        days = (pd.Timestamp(dates[end]) - pd.Timestamp(dates[first])).days
+        w = weights[-(end - first):]
+        value = measure(r_f[first:end], r_b[first:end], w / w.sum(),
+                        (end - first) / (days / 365.25)) if days > 0 else None
+        if value is not None:
+            out[dates[end]] = float(value)
+    return pd.Series(out, dtype=float)
+
+
+def ewma_tracking_error(bench: pd.Series, fund: pd.Series, history: int = EWMA_HISTORY) -> pd.Series:
+    """
+    Annualized tracking error with exponential weights: the weighted
+    standard deviation of the fund's daily return minus the index's around
+    its weighted mean, as the Risk module's EWMA covariance measures it,
+    annualized as rolling_tracking_error(). PURE: two level series.
+    """
+    def measure(f, b, w, per_year):
+        active = f - b
+        return np.sqrt(w @ (active - w @ active) ** 2 * per_year)
+    return _ewma(bench, fund, history, measure)
+
+
+def ewma_beta(bench: pd.Series, fund: pd.Series, history: int = EWMA_HISTORY) -> pd.Series:
+    """
+    Beta of the fund to the index with exponential weights: the weighted
+    covariance of their daily returns over the weighted variance of the
+    index's. No figure while the index does not move. PURE: two level
+    series.
+    """
+    def measure(f, b, w, per_year):
+        x = b - w @ b
+        var = w @ x ** 2
+        return (w @ (x * (f - w @ f))) / var if var > 0 else None
+    return _ewma(bench, fund, history, measure)
+
+
 def rolling_te(procode: str, window: int = ROLLING_WINDOW_DEFAULT,
-               date_from=None, date_to=None) -> dict | None:
+               date_from=None, date_to=None, method: str = "equal") -> dict | None:
     """
     The rolling tracking error of every AFP's fund against one benchmark,
     over the dates asked for; the series are read from far enough back
     for the first date to have its whole window. None when the benchmark
-    does not exist; no series when it is not assigned to a fund.
+    does not exist; no series when it is not assigned to a fund. With
+    `method` 'ewma' the returns weigh exponentially and `window` is not
+    used.
     """
-    return _rolling_by_afp(procode, window, date_from, date_to, rolling_tracking_error)
+    return _rolling_by_afp(procode, window, date_from, date_to, method,
+                           {"equal": rolling_tracking_error, "ewma": ewma_tracking_error})
 
 
 def rolling_beta(procode: str, window: int = ROLLING_WINDOW_DEFAULT,
-                 date_from=None, date_to=None) -> dict | None:
+                 date_from=None, date_to=None, method: str = "equal") -> dict | None:
     """The rolling beta of every AFP's fund to one benchmark; as rolling_te()."""
-    return _rolling_by_afp(procode, window, date_from, date_to, rolling_beta_series)
+    return _rolling_by_afp(procode, window, date_from, date_to, method,
+                           {"equal": rolling_beta_series, "ewma": ewma_beta})
 
 
-def _rolling_by_afp(procode: str, window: int, date_from, date_to, measure) -> dict | None:
-    """One line per AFP's fund of the benchmark's type: `measure`(index
-    levels, fund levels, window) over the dates asked for."""
+def _rolling_by_afp(procode: str, window: int, date_from, date_to, method: str,
+                    measures: dict) -> dict | None:
+    """One line per AFP's fund of the benchmark's type: the measure of the
+    `method`(index levels, fund levels, window) over the dates asked for.
+    ValueError for a method that is not one of ROLLING_METHODS."""
+    if method not in ROLLING_METHODS:
+        raise ValueError(f"'{method}' is not a weighting: {', '.join(ROLLING_METHODS)}.")
+    measure = measures[method]
+    if method == "ewma":
+        window = EWMA_HISTORY
     with get_connection() as conn:
         bench = definitions.benchmark_by_procode(conn, procode)
     if bench is None or bench["portfolio_type"] != definitions.PORTFOLIO_TYPE:
         return None
     fund = _fund_of(bench.get("assigned_procode"))
-    out = {"procode": procode, "fund": fund, "window": window, "house": None, "series": []}
+    out = {"procode": procode, "fund": fund, "window": window, "method": method,
+           "house": None, "series": []}
     if fund is None:
         return out
     out["house"] = spp.house()

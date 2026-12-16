@@ -387,7 +387,7 @@ def test_the_cumulative_alpha_block_says_why_it_cannot_be_drawn(one_benchmark, m
 
 
 def test_the_rolling_beta_block_draws_every_afp_against_the_rule_at_one(one_benchmark, monkeypatch):
-    monkeypatch.setattr(fs.benchmarks, "rolling_beta", lambda procode, window, start, end: {
+    monkeypatch.setattr(fs.benchmarks, "rolling_beta", lambda procode, window, start, end, method: {
         "fund": 2, "window": window, "house": "HOUSE", "series": [
             {"afp": "OTHER", "house": False, "points": [["2026-11-25", 0.9], ["2026-11-26", 0.95]]},
             {"afp": "HOUSE", "house": True, "points": [["2026-11-25", 1.02], ["2026-11-26", 1.04]]},
@@ -400,6 +400,29 @@ def test_the_rolling_beta_block_draws_every_afp_against_the_rule_at_one(one_benc
     assert chart["traces"][1]["y"] == [1.02, 1.04]              # a beta is not a percent
     assert "y_suffix" not in chart and chart["rules"][0]["at"] == 1.0
     assert chart["subtitle"] == "Fund 2 vs Index · 40-day window · YTD"
+
+
+def test_the_rolling_blocks_take_exponential_weights(one_benchmark, monkeypatch):
+    asked = []
+
+    def rolling(procode, window, start, end, method):
+        asked.append((window, method))
+        return {"fund": 2, "house": "HOUSE", "series": [
+            {"afp": "HOUSE", "house": True, "points": [["2026-11-26", 0.02]] if method == "ewma" else []}]}
+
+    monkeypatch.setattr(fs.benchmarks, "rolling_te", rolling)
+    monkeypatch.setattr(fs.benchmarks, "rolling_beta", rolling)
+    te, beta, short, bad = fs.render({"fund": 2, "blocks": [
+        # The window is not used, so a wrong one does not stop the block.
+        {"key": "bench.rolling_te", "params": {"method": "ewma", "window": 1}},
+        {"key": "bench.rolling_beta", "params": {"method": "ewma"}},
+        {"key": "bench.rolling_te"},                     # a sheet saved before the choice existed
+        {"key": "bench.rolling_te", "params": {"method": "other"}}]})["blocks"]
+    assert asked == [(120, "ewma"), (120, "ewma"), (60, "equal")]
+    assert te["subtitle"] == beta["subtitle"] == "Fund 2 vs Index · EWMA · λ 0.94 · YTD"
+    assert "half-life" in te["note"] and "half-life" in beta["note"]
+    assert short["kind"] == "error" and "window of 60 days" in short["error"]
+    assert bad["kind"] == "error" and "not a weighting" in bad["error"]
 
 
 def test_a_sheet_without_a_fund_is_refused():

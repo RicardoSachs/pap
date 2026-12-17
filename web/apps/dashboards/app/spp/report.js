@@ -34,6 +34,9 @@ const HEIGHT_PX = 900;
 // Tones for paper: distinct from each other and legible on white.
 const TONES = ['#1f2933', '#6b7c93', '#a7b1bd', '#cfd5db'];
 const HOUSE_SHADE = [253, 234, 232];
+// Lighter than the header's gray (240): at the same tone the row read as
+// a second header.
+const RANK_SHADE = [248, 248, 248];
 const RED = [190, 40, 40];
 const GRAY = [90, 90, 90];
 
@@ -145,12 +148,17 @@ export async function generateReport({ cfg, windows }) {
   const body = [];
   const meta = [];
   funds.forEach((f) => {
+    // As on screen: the AFPs house first, then the fund's benchmarks (an
+    // index is in no AFP order and would otherwise sort above the house).
     const rows = (windows.relative || []).filter((r) => r.fund === f)
-      .sort((a, b) => order.indexOf(a.afp) - order.indexOf(b.afp));
+      .sort((a, b) => ((a.benchmark ? 1 : 0) - (b.benchmark ? 1 : 0))
+        || (order.indexOf(a.afp) - order.indexOf(b.afp)));
+    // The house's place in each window closes the block, in gray.
+    const rank = (windows.ranks || []).find((x) => x.fund === f);
     rows.forEach((r, i) => {
       const row = [];
       if (i === 0) {
-        row.push({ content: `Fund ${f}`, rowSpan: rows.length,
+        row.push({ content: `Fund ${f}`, rowSpan: rows.length + (rank ? 1 : 0),
           styles: { valign: 'middle', fontStyle: 'bold', textColor: GRAY, halign: 'left' } });
       }
       row.push(latin1(r.afp));
@@ -158,6 +166,11 @@ export async function generateReport({ cfg, windows }) {
       body.push(row);
       meta.push({ isHouse: r.afp === house, r });
     });
+    if (rank) {
+      body.push(['Rank',
+        ...cols.map((c) => (rank.values[c[0]] == null ? '-' : String(rank.values[c[0]])))]);
+      meta.push({ rank: true });
+    }
   });
   autoTable(doc, {
     startY: 26, margin: { left: M, right: M },
@@ -174,6 +187,11 @@ export async function generateReport({ cfg, windows }) {
       const m = meta[d.row.index];
       const col = d.column.index;
       if (col === 0) return;                       // the fund cell
+      if (m.rank) {
+        d.cell.styles.fillColor = RANK_SHADE;
+        d.cell.styles.textColor = GRAY;
+        return;
+      }
       if (m.isHouse) {
         d.cell.styles.fontStyle = 'bold';
         d.cell.styles.fillColor = HOUSE_SHADE;
@@ -190,7 +208,9 @@ export async function generateReport({ cfg, windows }) {
   doc.setFontSize(7); doc.setTextColor(...GRAY);
   // Split to the page width: in one piece it ran off the right edge.
   const note = doc.splitTextToSize(latin1(
-    'Newest on the left. Up to months in basis points; YTD, FY and last year in percent.'), W - 2 * M);
+    'Newest on the left. Up to months in basis points; YTD, FY and last year in percent.'
+    + ` The gray row is ${house}'s place in each window among the rows of its block, 1 the highest return.`),
+  W - 2 * M);
   doc.text(note, M, doc.lastAutoTable.finalY + 6);
 
   // ---- Alpha: all the YTD, then all the FY; two funds per page -------------

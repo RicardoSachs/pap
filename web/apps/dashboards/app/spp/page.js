@@ -419,7 +419,8 @@ export default function SppPanelPage() {
     setGenerating(true); setError(null);
     try {
       // The PDF prints what is on screen: benchmarks only when shown.
-      await generateReport({ cfg, windows: { ...win, relative: visibleRows(win.relative) } });
+      await generateReport({ cfg,
+        windows: { ...win, relative: visibleRows(win.relative), ranks: visibleRanks } });
     } catch (e) {
       setError(`The report could not be generated: ${e.message}`);
     } finally {
@@ -453,8 +454,11 @@ export default function SppPanelPage() {
   const relativeOrder = houseFirst(cfg, names);
   const hasBenchmarks = (win?.absolute || []).some((r) => r.benchmark);
   const visibleRows = (rows) => (rows || []).filter((r) => showBench || !r.benchmark);
+  // The house's place in each window, among the rows on screen: the API
+  // sends it with and without the benchmarks counted in.
+  const visibleRanks = (win?.ranks || []).filter((r) => r.benchmarks === showBench);
 
-  function WindowsTable({ cols, rows, withUnit, order }) {
+  function WindowsTable({ cols, rows, withUnit, order, ranks }) {
     // One block per FUND and inside it one row per AFP: the desk's question
     // is "in fund 2, how are we doing against each one", and so the four
     // answers stay together. The fund goes in a column on the left, one
@@ -488,6 +492,24 @@ export default function SppPanelPage() {
               const ofFund = rows.filter((r) => r.fund === f)
                 .sort((x, y) => ((x.benchmark ? 1 : 0) - (y.benchmark ? 1 : 0))
                   || (afpOrder.indexOf(x.afp) - afpOrder.indexOf(y.afp)));
+              // One gray row closes the block: the house's place in each
+              // window among the rows above it.
+              const rank = (ranks || []).find((x) => x.fund === f);
+              const rankRow = rank && (
+                <tr key={`f${f}-rank`} className="spp-rank-row">
+                  <td className="spp-afp"
+                    title={`${house}'s place in each window among the rows of this block, 1 the highest return`}>
+                    Rank</td>
+                  {cols.map((c) => {
+                    const place = rank.values[c[0]];
+                    return (
+                      <td key={c[0]} className={(place == null ? 'num dim' : 'num') + breakClass(c[0])}
+                        title={place == null ? undefined : `${place} of ${rank.of[c[0]]}`}>
+                        {place == null ? '—' : place}</td>
+                    );
+                  })}
+                </tr>
+              );
               return ofFund.map((r, i) => {
                 const isHouse = r.afp === house;
                 // The house row is bold THROUGHOUT - name and figures - and
@@ -500,7 +522,7 @@ export default function SppPanelPage() {
                   <tr key={`f${f}-${r.afp}`}
                     className={`${i === 0 ? 'spp-block' : ''} ${isHouse ? 'spp-house' : ''} ${r.benchmark ? 'spp-benchmark' : ''}`.trim()}>
                     {i === 0 && (
-                      <td rowSpan={ofFund.length} className="spp-fund">Fund {f}</td>
+                      <td rowSpan={ofFund.length + (rankRow ? 1 : 0)} className="spp-fund">Fund {f}</td>
                     )}
                     {/* With the fund in front this is no longer the row's
                         first cell and the global sheet would right-align it. */}
@@ -516,7 +538,7 @@ export default function SppPanelPage() {
                     })}
                   </tr>
                 );
-              });
+              }).concat(rankRow ? [rankRow] : []);
             })}
           </tbody>
         </table>
@@ -795,16 +817,18 @@ export default function SppPanelPage() {
               {/* Both tables print whole basis points: a tenth of a point is
                   noise, and the decimal only widened the columns. */}
               <WindowsTable cols={(win.return_columns || []).filter((c) => c[2] !== 'level')}
-                rows={visibleRows(win.relative)} withUnit order={relativeOrder} />
+                rows={visibleRows(win.relative)} withUnit order={relativeOrder} ranks={visibleRanks} />
             </details>
             <details className="spp-collapsible">
               <summary>Absolute performance</summary>
               {/* Returns only: the level itself is the Book's business. */}
               <WindowsTable cols={(win.return_columns || []).filter((c) => c[2] !== 'level')}
-                rows={visibleRows(win.absolute)} withUnit />
+                rows={visibleRows(win.absolute)} withUnit ranks={visibleRanks} />
               <p className="page-sub">Newest on the left. Up to 6M in basis points; from YTD on in
                 percent. Trailing windows count back from the control date. FY is the fiscal year,
-                31/10 to 31/10. The daily columns are that day's move, not cumulative.</p>
+                31/10 to 31/10. The daily columns are that day's move, not cumulative. The gray
+                row is {house}'s place in each window among the rows of its block, 1 the highest
+                return.</p>
             </details>
           </>
         ) : win == null

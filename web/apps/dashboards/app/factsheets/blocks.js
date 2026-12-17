@@ -196,7 +196,7 @@ function Table({ block }) {
         </tr></thead>
         <tbody>
           {block.rows.map((r, i) => (
-            <tr key={i} className={r.bold ? 'fs-bold' : undefined}>
+            <tr key={i} className={r.bold ? 'fs-bold' : r.muted ? 'fs-muted' : undefined}>
               {r.cells.map((cell, j) => (
                 <td key={j} className={block.columns[j]?.align === 'left' ? 'fs-left'
                   : `num ${cell === '-' ? 'dim' : (r.tones?.[j] || '')}`}>{cell}</td>

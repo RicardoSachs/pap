@@ -25,6 +25,9 @@ const GREEN = [22, 140, 90];
 const RED = [190, 40, 40];
 const GRAY = [95, 95, 95];
 const HOUSE_SHADE = [253, 238, 236];
+// A row that reads the others (the rank): lighter than the header's gray
+// (240), or it is taken for a second header.
+const MUTED_SHADE = [248, 248, 248];
 const PT = 0.3528;                         // one point in millimetres
 
 const latin1 = (t) => String(t ?? '')
@@ -184,6 +187,7 @@ export async function downloadFactsheet({ sheet, rendered, cfg }) {
           if (d.section !== 'body') return;
           const r = b.rows[d.row.index];
           if (r.bold) { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = HOUSE_SHADE; }
+          if (r.muted) { d.cell.styles.fillColor = MUTED_SHADE; d.cell.styles.textColor = GRAY; }
           const tone = r.tones?.[d.column.index];
           if (tone === 'pos') d.cell.styles.textColor = GREEN;
           else if (tone === 'neg') d.cell.styles.textColor = RED;

@@ -70,6 +70,19 @@
 /* Benchmark rows inside a fund's block: an index, not an AFP. */
 .spp-windows tr.spp-benchmark td.spp-afp { font-style: italic; color: var(--text-secondary); }
 .spp-windows tr.spp-benchmark td { border-top: 1px dashed var(--s4); }
+/* The house's place in each window closes the block: a gray row, a
+   reading of the rows above it and not one more of them. Its gray is a
+   wash of the text's own, NOT --s3: that one is the header's ground and
+   the row read as a second header. */
+.spp-windows tr.spp-rank-row td:not(.spp-fund) {
+  background: color-mix(in srgb, var(--text-secondary) 24%, transparent);
+  border-top: 1px solid var(--s4);
+}
+/* Lighter than the header in BOTH themes: on white that is a fainter wash. */
+[data-theme="light"] .spp-windows tr.spp-rank-row td:not(.spp-fund) {
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
+}
+.spp-windows tr.spp-rank-row td.spp-afp { color: var(--text-secondary); }
 /* A thick rule where the unit changes (percent | basis points | level), so
    two scales never read as one. */
 .spp-windows th.spp-unit-break, .spp-windows td.spp-unit-break {

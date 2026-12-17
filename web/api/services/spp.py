@@ -715,6 +715,36 @@ def _benchmark_rows(conn, ref: dict, house_returns: dict) -> tuple[list, list, l
     return levels, absolute, relative
 
 
+def house_ranks(absolute: list[dict], house_afp: str, keys: list[str]) -> list[dict]:
+    """
+    The house's place in each window, per fund, among the rows of the
+    absolute table: one more than the rows that returned more than it.
+    Two readings per fund - among the AFPs alone (benchmarks False) and
+    with the benchmarks assigned to the fund counted in (True) - so a
+    table that hides its benchmark rows ranks without them. A window the
+    house has no return for has no rank; a row without a return in a
+    window does not compete in it.
+    Each: {"fund", "benchmarks", "values": {key: rank}, "of": {key: rows
+    competing}}.
+    """
+    out = []
+    for fund in sorted({r["fund"] for r in absolute}):
+        rows = [r for r in absolute if r["fund"] == fund]
+        own = next((r for r in rows if r["afp"] == house_afp and not r.get("benchmark")), None)
+        if own is None:
+            continue
+        for with_benchmarks in (False, True):
+            field = [r for r in rows if with_benchmarks or not r.get("benchmark")]
+            values, of = {}, {}
+            for k in keys:
+                mine = own["values"].get(k)
+                alive = [r["values"].get(k) for r in field if r["values"].get(k) is not None]
+                values[k] = None if mine is None else 1 + sum(1 for v in alive if v > mine)
+                of[k] = None if mine is None else len(alive)
+            out.append({"fund": fund, "benchmarks": with_benchmarks, "values": values, "of": of})
+    return out
+
+
 def return_columns(ref: dict, with_level: bool = True) -> list:
     """[key, label, unit] per return window, the dated ones labelled from
     the reference dates (shared with the Benchmarks panel)."""
@@ -738,7 +768,8 @@ def windows(day=None, metric: str = "valor_cuota") -> dict:
     """
     metric = _valid_metric(metric)
     empty = {"control": None, "dates": {}, "metric": metric, "levels": [],
-             "absolute": [], "relative": [], "level_columns": [], "return_columns": []}
+             "absolute": [], "relative": [], "ranks": [], "level_columns": [],
+             "return_columns": []}
     reg = _registry([metric])
     dates = _grid(reg)
     if not dates:
@@ -802,6 +833,7 @@ def windows(day=None, metric: str = "valor_cuota") -> dict:
             "dates": {k: (str(x) if x else None) for k, x in ref.items()},
             "metric": metric,
             "levels": levels, "absolute": absolute, "relative": relative,
+            "ranks": house_ranks(absolute, house_afp, keys),
             "level_columns": level_columns, "return_columns": return_columns(ref)}
 
 

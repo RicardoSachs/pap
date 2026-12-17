@@ -612,15 +612,29 @@ def _returns_table(ctx: Context, rows: list[dict], label_of, benchmarks: bool = 
                          and (benchmarks or not r.get("benchmark"))], ctx.house)
     if not rows:
         raise BlockError(f"No unit value series for Fund {ctx.fund}.")
+    body = [{"cells": [label_of(r)] + [fmt_return(r["values"].get(c[0]), c[2]) for c in cols],
+             "tones": [None] + [tone(r["values"].get(c[0]), 100 if c[2] == "pct" else 10000,
+                                     2 if c[2] == "pct" else 0) for c in cols],
+             "bold": r["afp"] == ctx.house} for r in rows]
+    # The house's place in each window, on the returns themselves (the
+    # relative table's differences rank the same) and among the rows the
+    # table shows: with its benchmarks hidden, among the AFPs alone.
+    rank = next((r for r in spp.house_ranks(
+        [r for r in w["absolute"] if r["fund"] == ctx.fund], ctx.house, [c[0] for c in cols])
+        if r["benchmarks"] == benchmarks), None)
+    note = ""
+    if rank is not None:
+        body.append({"cells": ["Rank"] + [
+            "-" if rank["values"][c[0]] is None else str(rank["values"][c[0]]) for c in cols],
+            "tones": [None] * (len(cols) + 1), "muted": True})
+        note = (f" Rank: {ctx.house}'s place in each window among the rows of the table, "
+                "1 the highest return.")
     return {
         "kind": "table",
         "columns": [{"label": "", "align": "left"}] + [{"label": c[1]} for c in cols],
-        "rows": [{"cells": [label_of(r)] + [fmt_return(r["values"].get(c[0]), c[2]) for c in cols],
-                  "tones": [None] + [tone(r["values"].get(c[0]), 100 if c[2] == "pct" else 10000,
-                                          2 if c[2] == "pct" else 0) for c in cols],
-                  "bold": r["afp"] == ctx.house} for r in rows],
+        "rows": body,
         "note": "Newest on the left. Up to 6M in whole basis points; from YTD on in percent; "
-                "3Y, 5Y and 10Y annualized. The daily columns are that day's move.",
+                "3Y, 5Y and 10Y annualized. The daily columns are that day's move." + note,
     }
 
 

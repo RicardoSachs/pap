@@ -19,7 +19,7 @@ from src.db.bootstrap import create_schema
 from src.db.queries import get_or_create_entity_id
 from src.pipelines.analytics.benchmark import definitions
 from src.pipelines.prices.sbs.valor_cuota import afps
-from web.api.services.spp import LEVEL_KEYS, _benchmark_rows, _window_returns
+from web.api.services.spp import LEVEL_KEYS, _benchmark_rows, _window_returns, house_ranks
 
 D1, D2, D3, D4, D5 = (dt.date(2026, 1, d) for d in (5, 6, 7, 8, 9))
 
@@ -37,6 +37,31 @@ def test_window_returns_from_the_levels_at_the_reference_dates():
     assert r["a3"] == pytest.approx(1.1 ** (1 / 3) - 1)
     # Windows without a base are None, never zero.
     assert r["d2"] is None and r["m6"] is None and r["a10"] is None
+
+
+def test_the_house_is_ranked_per_window_with_and_without_its_benchmarks():
+    absolute = [
+        {"afp": "A", "fund": 2, "values": {"mtd": 0.03, "m6": 0.10, "ytd": None, "level": 9.0}},
+        {"afp": "HOUSE", "fund": 2, "values": {"mtd": 0.02, "m6": 0.10, "ytd": None, "level": 8.0}},
+        {"afp": "B", "fund": 2, "values": {"mtd": 0.01, "m6": None, "ytd": 0.2, "level": 7.0}},
+        {"afp": "Index", "fund": 2, "benchmark": True,
+         "values": {"mtd": 0.05, "m6": 0.09, "ytd": 0.3}},
+        {"afp": "A", "fund": 3, "values": {"mtd": 0.01, "m6": 0.01, "ytd": 0.01}},   # no house fund
+        {"afp": "HOUSE", "fund": 1, "values": {"mtd": 0.01, "m6": 0.02, "ytd": 0.03}},
+    ]
+    ranks = house_ranks(absolute, "HOUSE", ["mtd", "m6", "ytd"])
+    assert [(r["fund"], r["benchmarks"]) for r in ranks] == [(1, False), (1, True), (2, False), (2, True)]
+    alone, with_index = ranks[2], ranks[3]
+    # One more than the rows that returned more: a tie shares the place, a
+    # row without a return does not compete, and no return means no rank.
+    assert alone["values"] == {"mtd": 2, "m6": 1, "ytd": None}
+    assert alone["of"] == {"mtd": 3, "m6": 2, "ytd": None}
+    assert with_index["values"] == {"mtd": 3, "m6": 1, "ytd": None}
+    assert with_index["of"] == {"mtd": 4, "m6": 3, "ytd": None}
+    # Alone in its fund, the house is first of one; without benchmarks the
+    # two readings are the same.
+    assert ranks[0]["values"] == ranks[1]["values"] == {"mtd": 1, "m6": 1, "ytd": 1}
+    assert house_ranks(absolute, "NOBODY", ["mtd"]) == []
 
 
 # ---- database half -------------------------------------------------------

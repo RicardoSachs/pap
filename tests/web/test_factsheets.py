@@ -186,7 +186,7 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     assert (table["width"], table["height"]) == ("half", "tall")
     assert (missing["width"], missing["height"]) == ("full", "normal")
     assert [c["label"] for c in table["columns"]] == ["", "26/11", "YTD"]     # no level column
-    assert [r["cells"][0] for r in table["rows"]] == ["HOUSE", "OTHER", "Index"]
+    assert [r["cells"][0] for r in table["rows"]] == ["HOUSE", "OTHER", "Index", "Rank"]
     assert table["rows"][0] == {"cells": ["HOUSE", "+12", "+6.10%"],
                                 "tones": [None, "pos", "pos"], "bold": True}
     assert table["rows"][1]["cells"][1] == "-2" and table["rows"][1]["tones"][1] == "neg"
@@ -207,11 +207,12 @@ def test_the_relative_table_can_leave_the_benchmarks_out(no_database):
 
     table = relative({})
     assert [r["cells"] for r in table["rows"]] == [
-        ["HOUSE", "+12", "+6.10%"], ["vs OTHER", "+14", "+1.10%"], ["vs Index", "-1", "+2.10%"]]
+        ["HOUSE", "+12", "+6.10%"], ["vs OTHER", "+14", "+1.10%"], ["vs Index", "-1", "+2.10%"],
+        ["Rank", "1", "1"]]
     assert relative({"benchmark_rows": "show"})["rows"] == table["rows"]
 
     hidden = relative({"benchmark_rows": "hide"})
-    assert [r["cells"][0] for r in hidden["rows"]] == ["HOUSE", "vs OTHER"]
+    assert [r["cells"][0] for r in hidden["rows"]] == ["HOUSE", "vs OTHER", "Rank"]
     assert hidden["columns"] == table["columns"]
 
     bad = relative({"benchmark_rows": "maybe"})
@@ -220,6 +221,41 @@ def test_the_relative_table_can_leave_the_benchmarks_out(no_database):
     t = fs.validate_template({"name": "A", "blocks": [
         {"key": "spp.returns_relative", "params": {"benchmark_rows": "hide"}}]})
     assert t["blocks"][0]["params"] == {"benchmark_rows": "hide"}
+
+
+def test_the_return_tables_close_with_the_houses_rank_among_their_rows(no_database, monkeypatch):
+    # The index beats the house in YTD and has no daily print; a second
+    # competitor beats it on the day and has no YTD.
+    absolute = [
+        {"afp": "OTHER", "fund": 2, "values": {"d0": -0.0002, "ytd": 0.05}},
+        {"afp": "THIRD", "fund": 2, "values": {"d0": 0.0030, "ytd": None}},
+        {"afp": "HOUSE", "fund": 2, "values": {"d0": 0.0012, "ytd": 0.061}},
+        {"afp": "Index", "fund": 2, "benchmark": True, "values": {"d0": None, "ytd": 0.07}},
+        {"afp": "HOUSE", "fund": 3, "values": {"d0": None, "ytd": 0.5}},
+        {"afp": "OTHER", "fund": 3, "values": {"d0": 0.1, "ytd": 0.6}},
+    ]
+    relative = [
+        {"afp": "HOUSE", "fund": 2, "absolute": True, "values": {"d0": 0.0012, "ytd": 0.061}},
+        {"afp": "OTHER", "fund": 2, "values": {"d0": 0.0014, "ytd": 0.011}},
+        {"afp": "Index", "fund": 2, "benchmark": True, "values": {"d0": None, "ytd": -0.009}},
+    ]
+    monkeypatch.setattr(fs.spp, "windows", lambda day, metric: {
+        **WINDOWS, "absolute": absolute, "relative": relative})
+
+    def last(key, fund=2, **params):
+        table = fs.render({"fund": fund, "blocks": [{"key": key, "params": params}]})["blocks"][0]
+        return table, table["rows"][-1]
+
+    table, rank = last("spp.returns_absolute")
+    assert rank == {"cells": ["Rank", "2", "2"], "tones": [None, None, None], "muted": True}
+    assert [r.get("muted", False) for r in table["rows"]] == [False, False, False, False, True]
+    assert "HOUSE's place in each window" in table["note"]
+    # The relative table ranks on the same returns, with the benchmarks it
+    # shows; hidden, the house is ranked among the AFPs alone.
+    assert last("spp.returns_relative")[1]["cells"] == ["Rank", "2", "2"]
+    assert last("spp.returns_relative", benchmark_rows="hide")[1]["cells"] == ["Rank", "2", "1"]
+    # A window the house has no return for has no rank.
+    assert last("spp.returns_absolute", fund=3)[1]["cells"] == ["Rank", "-", "2"]
 
 
 def test_a_period_starts_at_the_close_the_return_tables_use_as_base(no_database, monkeypatch):

@@ -314,6 +314,13 @@
 .fs-table th, .fs-table td { padding: 5px 7px; font-size: 12px; white-space: nowrap; }
 .fs-table .fs-left { text-align: left; }
 .fs-table tr.fs-bold td { font-weight: 700; }
+/* A row that reads the ones above it (the house's rank): a gray of its
+   own, lighter than the header's ground so it is not taken for one. */
+.fs-table tr.fs-muted td { background: color-mix(in srgb, var(--text-secondary) 24%, transparent); }
+[data-theme="light"] .fs-table tr.fs-muted td {
+  background: color-mix(in srgb, var(--text-secondary) 8%, transparent);
+}
+.fs-table tr.fs-muted td.fs-left { color: var(--text-secondary); }
 
 /* The sheet's six-column grid: a block takes a third, a half, two thirds
    or the whole width; consecutive blocks share a row while they fit. */

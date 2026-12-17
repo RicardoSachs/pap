@@ -206,6 +206,13 @@ del resto.
 Doble clic en **`Tablero SPP.bat`**. Levanta la API, espera a que
 responda y abre el navegador en `http://127.0.0.1:8000/spp/`.
 
+El tablero escucha en todas las interfaces de red (`--host 0.0.0.0`), así
+que otras computadoras de la misma red también lo abren, en
+`http://<IP de esta máquina>:8000/spp/` (la IP sale con `ipconfig`). La
+primera vez, Windows pregunta si permite a Python aceptar conexiones:
+sin ese permiso solo responde en esta máquina. El tablero no pide
+usuario ni contraseña, de modo que quien alcance el puerto puede usarlo.
+
 Si algo falta, el `.bat` lo dice antes de abrir nada (entorno, `.env`,
 dashboard sin compilar). Si la API muere al arrancar, su ventana queda
 abierta con el error.

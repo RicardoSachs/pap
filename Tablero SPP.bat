@@ -54,7 +54,13 @@ if %errorlevel%==0 (
 rem cmd /k mantiene la ventana viva si uvicorn muere al arrancar (falta un
 rem paquete, .env mal escrito, puerto ocupado): asi el traceback queda a la
 rem vista en vez de desaparecer con la consola.
-start "Tablero SPP (API)" cmd /k .venv\Scripts\python.exe -m uvicorn web.api.main:app --port %PUERTO%
+rem
+rem --host 0.0.0.0 escucha en todas las interfaces: el tablero tambien se
+rem abre desde otras computadoras de la misma red, con la IP de esta
+rem maquina en lugar de 127.0.0.1. Aqui se sigue comprobando y abriendo en
+rem 127.0.0.1, que 0.0.0.0 incluye. El tablero no pide usuario: quien
+rem alcance el puerto puede usarlo. Sin --host solo responde a esta maquina.
+start "Tablero SPP (API)" cmd /k .venv\Scripts\python.exe -m uvicorn web.api.main:app --host 0.0.0.0 --port %PUERTO%
 
 rem Esperar a que la API responda de verdad en lugar de contar tres segundos:
 rem en una maquina recien instalada (sin .pyc en cache, con antivirus mirando)

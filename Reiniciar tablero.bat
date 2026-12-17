@@ -8,15 +8,17 @@ rem asi que el servidor viejo sigue en memoria y las pantallas nuevas no
 rem aparecen (o salen vacias) hasta cerrarlo.
 rem
 rem Cierra SOLO los procesos cuya linea de comando es el uvicorn del tablero
-rem en este puerto. No se busca por titulo de ventana: en Windows Terminal
-rem el titulo pertenece a la terminal entera, y cerrarla se llevaria tambien
-rem las otras pestanas (el scheduler, por ejemplo).
+rem en este puerto, lleve o no otras opciones antes (--host): asi tambien
+rem cierra el que abrio una version anterior. No se busca por titulo de
+rem ventana: en Windows Terminal el titulo pertenece a la terminal entera, y
+rem cerrarla se llevaria tambien las otras pestanas (el scheduler, por
+rem ejemplo).
 
 set "PUERTO=8000"
 cd /d "%~dp0"
 
 echo Cerrando el tablero que esta corriendo...
-powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'cmd.exe' -or $_.Name -eq 'python.exe') -and $_.CommandLine -match 'uvicorn web\.api\.main:app --port %PUERTO%' } | ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'cmd.exe' -or $_.Name -eq 'python.exe') -and $_.CommandLine -match 'uvicorn web\.api\.main:app .*--port %PUERTO%\b' } | ForEach-Object { taskkill /PID $_.ProcessId /T /F 2>$null | Out-Null }"
 
 rem Esperar a que el puerto quede libre antes de levantar el nuevo.
 set /a intentos=0

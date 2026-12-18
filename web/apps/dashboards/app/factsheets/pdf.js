@@ -164,6 +164,7 @@ export async function downloadFactsheet({ sheet, rendered, cfg }) {
       at = doc.lastAutoTable.finalY + 4;
     } else if (b.kind === 'table') {
       const { size, pad, first } = tableType(b, box.w);
+      const shaded = b.columns.some((c) => c.shade);
       autoTable(doc, {
         startY: at, margin, tableWidth: box.w, theme: 'grid',
         head: [b.columns.map((c) => latin1(c.label))],
@@ -186,7 +187,10 @@ export async function downloadFactsheet({ sheet, rendered, cfg }) {
           if (d.section === 'head' && first) d.cell.styles.overflow = 'linebreak';
           if (d.section !== 'body') return;
           const r = b.rows[d.row.index];
-          if (r.bold) { d.cell.styles.fontStyle = 'bold'; d.cell.styles.fillColor = HOUSE_SHADE; }
+          // A table that shades columns keeps its shade for them: there
+          // the bold row stands out by weight alone.
+          if (r.bold) { d.cell.styles.fontStyle = 'bold'; if (!shaded) d.cell.styles.fillColor = HOUSE_SHADE; }
+          if (b.columns[d.column.index]?.shade) d.cell.styles.fillColor = HOUSE_SHADE;
           if (r.muted) { d.cell.styles.fillColor = MUTED_SHADE; d.cell.styles.textColor = GRAY; }
           const tone = r.tones?.[d.column.index];
           if (tone === 'pos') d.cell.styles.textColor = GREEN;

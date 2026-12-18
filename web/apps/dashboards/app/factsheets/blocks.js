@@ -199,7 +199,7 @@ function Table({ block }) {
             <tr key={i} className={r.bold ? 'fs-bold' : r.muted ? 'fs-muted' : undefined}>
               {r.cells.map((cell, j) => (
                 <td key={j} className={block.columns[j]?.align === 'left' ? 'fs-left'
-                  : `num ${cell === '-' ? 'dim' : (r.tones?.[j] || '')}`}>{cell}</td>
+                  : `num ${cell === '-' ? 'dim' : (r.tones?.[j] || '')}${block.columns[j]?.shade ? ' fs-shade' : ''}`}>{cell}</td>
               ))}
             </tr>
           ))}

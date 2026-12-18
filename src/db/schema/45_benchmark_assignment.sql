@@ -14,6 +14,12 @@
 -- assigning again replaces it (definitions.assign). It is a link, not
 -- a definition, so it carries no history: the versions and the levels
 -- of the benchmark do not change with where it is shown.
+--
+-- An entity has one benchmark at a time too. That side is kept by
+-- definitions.assign (the benchmark that held the entity loses its
+-- link) and read by the latest assigned_at, not by a UNIQUE index here:
+-- a database that carries two links from before the rule has to keep
+-- opening.
 -- ---------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS benchmark_assignment (

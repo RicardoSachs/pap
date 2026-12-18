@@ -26,9 +26,12 @@ import DataDownload from '../../components/DataDownload';
 import { useDashboard } from '../../components/DashboardProvider';
 import { useModule } from '../../components/ModuleContext';
 import { generateReport } from './report';
+import ReturnMatrices from './ReturnMatrices';
 import { chartTheme } from '../../lib/theme';
 
 const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
+// The windows whose columns are shaded in the return tables.
+const KEY_WINDOWS = new Set(['mtd', 'ytd', 'fy']);
 const HOVER_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export default function SppPanelPage() {
@@ -471,7 +474,10 @@ export default function SppPanelPage() {
     // level), so the eye does not read +19 bps and +1.00% as one scale.
     const unitBreak = new Set(cols
       .filter((c, i) => withUnit && i > 0 && c[2] !== cols[i - 1][2]).map((c) => c[0]));
-    const breakClass = (key) => (unitBreak.has(key) ? ' spp-unit-break' : '');
+    // The shade marks the three windows the desk is measured on - month,
+    // year and fiscal year to date - down every row, not the house's row.
+    const breakClass = (key) => (unitBreak.has(key) ? ' spp-unit-break' : '')
+      + (KEY_WINDOWS.has(key) ? ' spp-key-col' : '');
     return (
       <div className="table-wrap spp-windows spp-grid-windows">
         {/* Fixed layout with one colgroup: the fund and AFP columns have set
@@ -512,9 +518,9 @@ export default function SppPanelPage() {
               );
               return ofFund.map((r, i) => {
                 const isHouse = r.afp === house;
-                // The house row is bold THROUGHOUT - name and figures - and
-                // shaded: it stands out by weight and ground, its name in
-                // the text's ink like the rest. In every row only a figure
+                // The house row is bold THROUGHOUT - name and figures: it
+                // stands out by weight, its name in the text's ink like the
+                // rest (the shade is the key columns'). In every row only a figure
                 // below zero takes a color (red); one above reads in ink.
                 // A benchmark row is an index, not an AFP: italic name, a
                 // dashed rule above.
@@ -830,6 +836,9 @@ export default function SppPanelPage() {
                 row is {house}'s place in each window among the rows of its block, 1 the highest
                 return.</p>
             </details>
+            {/* The same returns as charts: a grid per reading, the funds
+                down and YTD, 3Y, 5Y, 10Y across. */}
+            <ReturnMatrices cfg={cfg} matrices={win.matrices} control={win.control} />
           </>
         ) : win == null
           ? <div className="loading">Loading…</div>

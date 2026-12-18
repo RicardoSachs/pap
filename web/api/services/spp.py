@@ -745,6 +745,98 @@ def house_ranks(absolute: list[dict], house_afp: str, keys: list[str]) -> list[d
     return out
 
 
+# ---- The return matrices --------------------------------------------------
+# The windows tables again, for a grid of small charts: one row of charts
+# per fund, one column per window. Three readings of the same returns -
+# the house minus each competitor, every AFP's own, and the house against
+# the benchmark assigned to the fund (its return, the index's and the
+# excess). The Panel draws them and the Excel download is the same rows.
+MATRIX_WINDOWS = ("ytd", "a3", "a5", "a10")
+MATRIX_KINDS = ("relative", "absolute", "benchmark")
+
+
+def window_matrices(absolute: list[dict], house_afp: str, columns: list) -> dict:
+    """
+    {"columns": [[key, label]], kind: [{"fund", "series": [...]}]} for the
+    three kinds, over the funds the house operates. A series is {"name"
+    (what the bar is called), "label" (the same, said in full for a
+    table), "role", "values": {key: return}}; roles: "relative" (the
+    house minus that AFP), "house", "afp", "benchmark", "excess" (the
+    house minus the index). A fund without a benchmark has an empty
+    "benchmark" entry: {"fund", "series": []}.
+    """
+    keys = list(MATRIX_WINDOWS)
+    labels = {c[0]: c[1] for c in columns}
+    out = {"columns": [[k, labels.get(k, k)] for k in keys],
+           "relative": [], "absolute": [], "benchmark": []}
+
+    def cut(values: dict) -> dict:
+        return {k: values.get(k) for k in keys}
+
+    for fund in sorted({r["fund"] for r in absolute}):
+        rows = [r for r in absolute if r["fund"] == fund]
+        own = next((r for r in rows if r["afp"] == house_afp and not r.get("benchmark")), None)
+        if own is None:
+            continue
+        others = [r for r in rows if not r.get("benchmark") and r is not own]
+        out["relative"].append({"fund": fund, "series": [
+            {"name": r["afp"], "label": f"{house_afp} minus {r['afp']}", "role": "relative",
+             "values": _excess(own["values"], r["values"], keys)} for r in others]})
+        out["absolute"].append({"fund": fund, "series": [
+            {"name": r["afp"], "label": r["afp"],
+             "role": "house" if r is own else "afp", "values": cut(r["values"])}
+            for r in [own] + others]})
+        bench = next((r for r in rows if r.get("benchmark")), None)
+        out["benchmark"].append({"fund": fund, "series": [] if bench is None else [
+            {"name": house_afp, "label": house_afp, "role": "house", "values": cut(own["values"])},
+            {"name": bench["afp"], "label": bench["afp"], "role": "benchmark",
+             "procode": bench.get("procode"), "values": cut(bench["values"])},
+            {"name": "Excess", "label": f"{house_afp} minus {bench['afp']}", "role": "excess",
+             "values": _excess(own["values"], bench["values"], keys)}]})
+    return out
+
+
+_MATRIX_SHEETS = {"relative": "Relative returns", "absolute": "Absolute returns",
+                  "benchmark": "Fund vs benchmark"}
+
+
+def window_matrix_xlsx(day=None, kind: str = "relative") -> tuple[bytes, str | None]:
+    """
+    One return matrix as a small Excel table - Fund, Series and one
+    column per window, the returns as numbers in percent format - and the
+    control date it was read at. ValueError for a kind that is not one.
+    """
+    if kind not in MATRIX_KINDS:
+        raise ValueError(f"'{kind}' is not a return matrix: {', '.join(MATRIX_KINDS)}.")
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    w = windows(day, "valor_cuota")
+    matrices = w.get("matrices") or {"columns": [], kind: []}
+    book = Workbook()
+    sheet = book.active
+    sheet.title = _MATRIX_SHEETS[kind]
+    header = ["Fund", "Series"] + [label for _, label in matrices["columns"]]
+    sheet.append(header)
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    for block in matrices[kind]:
+        for s in block["series"]:
+            sheet.append([f"Fund {block['fund']}", s["label"]]
+                         + [s["values"].get(k) for k, _ in matrices["columns"]])
+    for row in sheet.iter_rows(min_row=2, min_col=3):
+        for cell in row:
+            cell.number_format = "0.00%"
+    widths = [10, max([14] + [len(str(c.value or "")) + 2 for c in sheet["B"]])]
+    for i, width in enumerate(widths + [10] * len(matrices["columns"]), start=1):
+        sheet.column_dimensions[get_column_letter(i)].width = width
+    sheet.freeze_panes = "C2"
+    buf = io.BytesIO()
+    book.save(buf)
+    return buf.getvalue(), w.get("control")
+
+
 def return_columns(ref: dict, with_level: bool = True) -> list:
     """[key, label, unit] per return window, the dated ones labelled from
     the reference dates (shared with the Benchmarks panel)."""
@@ -768,8 +860,8 @@ def windows(day=None, metric: str = "valor_cuota") -> dict:
     """
     metric = _valid_metric(metric)
     empty = {"control": None, "dates": {}, "metric": metric, "levels": [],
-             "absolute": [], "relative": [], "ranks": [], "level_columns": [],
-             "return_columns": []}
+             "absolute": [], "relative": [], "ranks": [], "matrices": None,
+             "level_columns": [], "return_columns": []}
     reg = _registry([metric])
     dates = _grid(reg)
     if not dates:
@@ -829,12 +921,14 @@ def windows(day=None, metric: str = "valor_cuota") -> dict:
     level_columns = [[k, (_dmy(ref[k]) if k in ("year", "year1") else _dm(ref[k]))]
                      for k in LEVEL_KEYS]
 
+    columns = return_columns(ref)
     return {"control": str(control),
             "dates": {k: (str(x) if x else None) for k, x in ref.items()},
             "metric": metric,
             "levels": levels, "absolute": absolute, "relative": relative,
             "ranks": house_ranks(absolute, house_afp, keys),
-            "level_columns": level_columns, "return_columns": return_columns(ref)}
+            "matrices": window_matrices(absolute, house_afp, columns),
+            "level_columns": level_columns, "return_columns": columns}
 
 
 # ---- Monthly positions ----------------------------------------------------

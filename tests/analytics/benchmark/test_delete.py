@@ -49,8 +49,10 @@ def test_delete_removes_the_benchmark_and_everything_on_it(conn):
     gone = definitions.ensure_benchmark(conn, "TEST_GONE", "Goes away")
     stays = definitions.ensure_benchmark(conn, "TEST_STAYS", "Stays")
     fund = get_or_create_entity_id(conn, "SPP_TEST_F2", "fund", name="Test Fondo 2")
+    other_fund = get_or_create_entity_id(conn, "SPP_TEST_F3", "fund", name="Test Fondo 3")
+    # A fund has one benchmark at a time: each one its own.
     definitions.assign(conn, gone["portfolio_id"], fund)
-    definitions.assign(conn, stays["portfolio_id"], fund)
+    definitions.assign(conn, stays["portfolio_id"], other_fund)
     # A version with one constituent (the other benchmark's own series
     # serves as a constituent), and two levels of the series.
     definitions.add_version(
@@ -77,7 +79,7 @@ def test_delete_removes_the_benchmark_and_everything_on_it(conn):
                   gone["entity_id"]) == 0
     # The other benchmark, its link and the fund entity are untouched.
     other = definitions.benchmark_by_procode(conn, "TEST_STAYS")
-    assert other is not None and other["assigned_entity_id"] == fund
+    assert other is not None and other["assigned_entity_id"] == other_fund
     assert _count(conn, "SELECT COUNT(*) AS n FROM dim_entity WHERE entity_id = %s", fund) == 1
 
 

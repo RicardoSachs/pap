@@ -239,7 +239,11 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   // ---- create / rename, and the house fund it is the benchmark of ----
   const [newProcode, setNewProcode] = useState('');
   const [newName, setNewName] = useState('');
+  // null: not chosen yet; 'none': declared without a fund; else the fund type.
   const [newFund, setNewFund] = useState(null);
+  // A fund has ONE benchmark at a time: assigning to a fund that has one
+  // takes it from that one, and the form asks before doing so.
+  const [replacing, setReplacing] = useState(false);
   const [funds, setFunds] = useState([0, 1, 2, 3]);
   const [houseName, setHouseName] = useState('');
   const [createEcho, setCreateEcho] = useState('');
@@ -261,17 +265,27 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
   useEffect(() => {
     const code = newProcode.trim().toUpperCase();
     const existing = (list || []).find((b) => b.procode === code);
-    if (existing && existing.fund != null) { setNewFund(existing.fund); return; }
+    if (existing) { setNewFund(existing.fund ?? 'none'); return; }
     const m = /_F(\d)$/.exec(code);
     if (m) setNewFund(Number(m[1]));
   }, [newProcode, list]);
+  useEffect(() => { setReplacing(false); }, [newProcode, newFund]);
+
+  // The benchmark that holds the chosen fund today, when it is another one.
+  const newCode = newProcode.trim().toUpperCase();
+  const holder = typeof newFund === 'number'
+    ? (list || []).find((b) => b.fund === newFund && b.procode !== newCode) || null : null;
 
   const createBenchmark = async () => {
-    setCreateEcho('');
+    setCreateEcho(''); setReplacing(false);
     const r = await apiSend('/api/benchmarks', 'POST',
-      { procode: newProcode.trim().toUpperCase(), display_name: newName.trim(), fund: newFund });
+      { procode: newCode, display_name: newName.trim(),
+        fund: newFund === 'none' ? null : newFund, unassign: newFund === 'none' });
     if (!r.ok) { setCreateEcho({ ok: false, text: r.data.detail }); return; }
-    setCreateEcho({ ok: true, text: `${r.data.procode}: "${r.data.display_name}" · Fund ${r.data.fund}.` });
+    const left = (r.data.displaced || []).map((d) => `"${d.display_name}"`).join(', ');
+    setCreateEcho({ ok: true, text: `${r.data.procode}: "${r.data.display_name}" · `
+      + (r.data.fund == null ? 'no fund.' : `Fund ${r.data.fund}.`)
+      + (left ? ` ${left} is left without a fund: it stays declared, with its levels.` : '') });
     setNewProcode(''); setNewName(''); setNewFund(null);
     await loadList();
     setSelected(r.data.procode);
@@ -497,7 +511,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
         <p className="page-sub">Every composite index is a portfolio with its level series.
           Declaring it names it, assigns it to a house fund (it appears in that fund's return
           tables, in the SPP Panel) and registers its series; its basket is defined by
-          <b> versions</b>, in the editor below.</p>
+          <b> versions</b>, in the editor below. A fund has <b>one benchmark at a time</b>:
+          assigning another one leaves the first declared, without a fund.</p>
 
         <div className="table-wrap">
           <table>
@@ -510,7 +525,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
                 <tr key={b.procode} style={b.procode === selected ? { fontWeight: 700 } : undefined}>
                   <td className="mono">{b.procode}</td>
                   <td>{b.display_name}</td>
-                  <td className={b.fund == null ? 'neg' : ''}>{b.fund == null ? 'unassigned' : `Fund ${b.fund}`}</td>
+                  <td className={b.fund == null ? 'dim' : ''}>{b.fund == null ? 'no fund' : `Fund ${b.fund}`}</td>
                   <td className="num">{nInt(b.versions)}</td>
                   <td className={`num ${b.points ? '' : 'dim'}`}>{b.points ? nInt(b.points) : 'not computed'}</td>
                   <td>{fDate(b.from)}</td>
@@ -551,13 +566,25 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
             <input id="b-name" className="date-input" placeholder="e.g. Global balanced 60/40"
               value={newName} onChange={(e) => setNewName(e.target.value)} /></div>
           <div className="field"><label>Benchmark of {houseName || 'the house'}</label>
-            <SppSeg items={funds.map((f) => [`Fund ${f}`, f])} value={newFund} onChange={setNewFund} /></div>
+            <SppSeg items={[...funds.map((f) => [`Fund ${f}`, f]), ['No fund', 'none']]}
+              value={newFund} onChange={setNewFund} /></div>
           <div className="field"><label aria-hidden="true">&nbsp;</label>
-            <button className="btn primary" disabled={!newProcode.trim() || !newName.trim() || newFund == null || busy}
-              title={newFund == null ? 'Pick the fund this is the benchmark of' : undefined}
-              onClick={createBenchmark}>
-              {(list || []).some((b) => b.procode === newProcode.trim().toUpperCase()) ? 'Rename' : 'Declare benchmark'}</button></div>
+            <button className="btn primary" disabled={!newProcode.trim() || !newName.trim() || newFund == null || busy || replacing}
+              title={newFund == null ? 'Pick the fund this is the benchmark of, or No fund' : undefined}
+              // A fund that already has a benchmark: the first click only
+              // opens the question below; nothing is sent until "Yes, replace".
+              onClick={() => (holder ? setReplacing(true) : createBenchmark())}>
+              {(list || []).some((b) => b.procode === newCode) ? 'Save' : 'Declare benchmark'}</button></div>
         </div>
+        {replacing && holder && (
+          <p className="bm-confirm" style={{ marginTop: 8, maxWidth: 820, display: 'flex', flexWrap: 'wrap' }}>
+            Fund {newFund} already has "{holder.display_name}" ({holder.procode}) as its benchmark, and a
+            fund has one at a time. Assigning {newCode} leaves "{holder.display_name}" without a fund;
+            it stays declared, with its versions and levels.
+            <button type="button" className="btn active" disabled={busy} onClick={createBenchmark}>Yes, replace</button>
+            <button type="button" className="btn" onClick={() => setReplacing(false)}>Cancel</button>
+          </p>
+        )}
         <Echo echo={createEcho} />
       </div>
 

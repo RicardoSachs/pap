@@ -314,6 +314,8 @@
 .fs-table th, .fs-table td { padding: 5px 7px; font-size: 12px; white-space: nowrap; }
 .fs-table .fs-left { text-align: left; }
 .fs-table tr.fs-bold td { font-weight: 700; }
+/* A shaded column (the return tables' MTD, YTD and FY), down every row. */
+.fs-table td.fs-shade { background: color-mix(in srgb, var(--brand) 12%, transparent); }
 /* A row that reads the ones above it (the house's rank): a gray of its
    own, lighter than the header's ground so it is not taken for one. */
 .fs-table tr.fs-muted td { background: color-mix(in srgb, var(--text-secondary) 24%, transparent); }

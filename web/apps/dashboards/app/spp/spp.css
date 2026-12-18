@@ -97,9 +97,20 @@
 }
 .spp-chart-header > :last-child { justify-self: end; }
 
-/* The house row, shaded in its color besides bold. The fund cell spans the
-   whole block and is not the house's: excluded. */
-.spp-windows tr.spp-house td:not(.spp-fund) {
+/* The return matrices: the note and the download on one line, and the
+   grid of charts never narrower than its four columns can be read. */
+.spp-matrix-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 16px; margin: 4px 0 8px;
+}
+.spp-matrix-head .btn { white-space: nowrap; flex: none; }
+.spp-matrix { overflow-x: auto; }
+.spp-matrix > div { min-width: 880px; }
+
+/* The shade of the return tables is of three COLUMNS - MTD, YTD and FY,
+   the windows the desk is measured on - down every row; the house row
+   stands out by its weight alone. The rank row keeps its own gray. */
+.spp-grid-windows td.spp-key-col {
   background: color-mix(in srgb, var(--brand) 12%, transparent);
 }
 

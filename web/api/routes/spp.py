@@ -62,6 +62,22 @@ def get_windows(date: str | None = Query(None),
     return svc.windows(iso_date(date), metric)
 
 
+@router.get("/windows/matrix")
+def get_window_matrix(kind: str = Query("relative"),
+                      date: str | None = Query(None)) -> Response:
+    """One return matrix of the Panel (relative, absolute or benchmark) as
+    a small Excel table: the funds and their series down, YTD, 3Y, 5Y and
+    10Y across."""
+    try:
+        data, control = svc.window_matrix_xlsx(iso_date(date), kind.strip().lower())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    name = _safe_name(f"spp_{kind.strip().lower()}_returns_{control or 'no_data'}", "spp_returns")
+    return Response(
+        content=data, media_type=XLSX,
+        headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'})
+
+
 @router.get("/positions")
 def get_positions(date: str | None = Query(None),
                   months: int = Query(24, ge=1, le=120),

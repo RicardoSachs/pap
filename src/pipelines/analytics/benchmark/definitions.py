@@ -34,7 +34,11 @@
 # is the benchmark of (the house fund of one type), in
 # benchmark_assignment (45). That is a link, not a definition - one row
 # per benchmark, replaced when reassigned - and the tablero reads it to
-# show the index inside that fund's return tables.
+# show the index inside that fund's return tables. An entity has ONE
+# benchmark at a time: assigning a second one takes the link from the
+# first (assign), and where a database still carries two links from
+# before that rule only the latest one counts - the older benchmark
+# reads as unassigned (_BENCHMARK_SQL).
 # ---------------------------------------------------------------
 
 import datetime as dt
@@ -122,7 +126,13 @@ _BENCHMARK_SQL = """
     LEFT JOIN series_registry sr
            ON sr.entity_id = p.parent_entity_id
           AND sr.field = %(field)s AND sr.source = %(source)s
-    LEFT JOIN benchmark_assignment ba ON ba.portfolio_id = p.portfolio_id
+    LEFT JOIN benchmark_assignment ba
+           ON ba.portfolio_id = p.portfolio_id
+          AND NOT EXISTS (
+              SELECT 1 FROM benchmark_assignment later
+              WHERE later.entity_id = ba.entity_id
+                AND (later.assigned_at, later.portfolio_id)
+                    > (ba.assigned_at, ba.portfolio_id))
     LEFT JOIN dim_entity ae ON ae.entity_id = ba.entity_id
     WHERE p.source = %(source)s
 """
@@ -158,12 +168,18 @@ def benchmarks(conn, status: str | None = "active") -> list[dict]:
 
 # ---- What a benchmark is the benchmark OF -------------------------------
 
-def assign(conn, portfolio_id: int, entity_id: int) -> None:
+def assign(conn, portfolio_id: int, entity_id: int) -> list[dict]:
     """
     Links a benchmark to the entity it measures - the house fund it is
-    the benchmark of. One link per benchmark; assigning again replaces
-    it. A link, not a definition: nothing in the versions or the levels
-    changes, only where the tablero shows the index.
+    the benchmark of. One link per benchmark, and one benchmark per
+    entity: assigning again replaces the benchmark's link, and a
+    benchmark that held the entity loses its own - it stays declared,
+    with its versions and levels, assigned to nothing. A link, not a
+    definition: nothing in the versions or the levels changes, only
+    where the tablero shows the index.
+
+    Returns the benchmarks displaced, [{'portfolio_id', 'procode',
+    'display_name'}], empty when the entity was free.
     """
     cur = conn.cursor()
     cur.execute("SELECT 1 FROM dim_entity WHERE entity_id = %s", (entity_id,))
@@ -171,12 +187,36 @@ def assign(conn, portfolio_id: int, entity_id: int) -> None:
         raise ValueError(f"Entity {entity_id} does not exist.")
     cur.execute(
         """
+        SELECT p.portfolio_id, p.procode, p.display_name
+        FROM benchmark_assignment ba
+        JOIN dim_portfolio p ON p.portfolio_id = ba.portfolio_id
+        WHERE ba.entity_id = %s AND ba.portfolio_id <> %s
+        ORDER BY p.procode
+        """, (entity_id, portfolio_id))
+    displaced = cur.fetchall()
+    cur.execute("DELETE FROM benchmark_assignment WHERE entity_id = %s AND portfolio_id <> %s",
+                (entity_id, portfolio_id))
+    cur.execute(
+        """
         INSERT INTO benchmark_assignment (portfolio_id, entity_id)
         VALUES (%s, %s)
         ON CONFLICT (portfolio_id) DO UPDATE SET
             entity_id = EXCLUDED.entity_id, assigned_at = NOW()
         """, (portfolio_id, entity_id))
-    logger.info(f"benchmark portfolio_id={portfolio_id} assigned to entity_id={entity_id}.")
+    logger.info(f"benchmark portfolio_id={portfolio_id} assigned to entity_id={entity_id}"
+                + (f", displacing {[d['procode'] for d in displaced]}." if displaced else "."))
+    return displaced
+
+
+def unassign(conn, portfolio_id: int) -> bool:
+    """Takes a benchmark's link away: it stays declared, the benchmark of
+    nothing. True when there was a link to take."""
+    cur = conn.cursor()
+    cur.execute("DELETE FROM benchmark_assignment WHERE portfolio_id = %s", (portfolio_id,))
+    removed = cur.rowcount > 0
+    if removed:
+        logger.info(f"benchmark portfolio_id={portfolio_id} unassigned.")
+    return removed
 
 
 def assignments(conn) -> list[dict]:

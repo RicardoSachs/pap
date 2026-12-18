@@ -605,6 +605,9 @@ def _house_first(rows: list[dict], house: str) -> list[dict]:
 
 # ---- SPP unit value ----------------------------------------------------------
 
+SHADED_WINDOWS = ("mtd", "ytd", "fy")
+
+
 def _returns_table(ctx: Context, rows: list[dict], label_of, benchmarks: bool = True) -> dict:
     w = ctx.windows()
     cols = [c for c in w["return_columns"] if c[2] != "level"]
@@ -631,7 +634,10 @@ def _returns_table(ctx: Context, rows: list[dict], label_of, benchmarks: bool = 
                 "1 the highest return.")
     return {
         "kind": "table",
-        "columns": [{"label": "", "align": "left"}] + [{"label": c[1]} for c in cols],
+        # The shade goes down the three windows the desk is measured on,
+        # as in the Panel's tables; the house row is bold alone.
+        "columns": [{"label": "", "align": "left"}] + [
+            {"label": c[1], **({"shade": True} if c[0] in SHADED_WINDOWS else {})} for c in cols],
         "rows": body,
         "note": "Newest on the left. Up to 6M in whole basis points; from YTD on in percent; "
                 "3Y, 5Y and 10Y annualized. The daily columns are that day's move." + note,

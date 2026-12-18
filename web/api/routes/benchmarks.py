@@ -39,6 +39,9 @@ class BenchmarkIn(BaseModel):
     # The house fund type this index is the benchmark of (0..3); it then
     # shows inside that fund's block of the SPP return tables.
     fund: int | None = None
+    # Take the benchmark's fund link away (it stays declared). Without
+    # this and without `fund`, the link is left as it was.
+    unassign: bool = False
 
 
 class ConstituentIn(BaseModel):
@@ -254,9 +257,12 @@ def get_export(procode: str,
 @router.post("")
 def post_benchmark(body: BenchmarkIn) -> dict:
     """Creates a benchmark (entity + level series + portfolio) or renames it,
-    and assigns it to a house fund when `fund` is given."""
+    and assigns it to a house fund when `fund` is given. A fund has one
+    benchmark at a time: the one that held it comes back under "displaced",
+    now unassigned."""
     try:
-        return svc.create(body.procode, body.display_name, body.base_currency, body.fund)
+        return svc.create(body.procode, body.display_name, body.base_currency, body.fund,
+                          body.unassign)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 

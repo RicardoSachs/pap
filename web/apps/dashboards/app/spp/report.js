@@ -33,7 +33,8 @@ const HEIGHT_PX = 900;
 
 // Tones for paper: distinct from each other and legible on white.
 const TONES = ['#1f2933', '#6b7c93', '#a7b1bd', '#cfd5db'];
-const HOUSE_SHADE = [253, 234, 232];
+const KEY_SHADE = [253, 234, 232];
+const KEY_WINDOWS = new Set(['mtd', 'ytd', 'fy']);
 // Lighter than the header's gray (240): at the same tone the row read as
 // a second header.
 const RANK_SHADE = [248, 248, 248];
@@ -192,10 +193,10 @@ export async function generateReport({ cfg, windows }) {
         d.cell.styles.textColor = GRAY;
         return;
       }
-      if (m.isHouse) {
-        d.cell.styles.fontStyle = 'bold';
-        d.cell.styles.fillColor = HOUSE_SHADE;
-      }
+      // As on screen: the house row in bold, and the shade down the three
+      // windows the desk is measured on (MTD, YTD, FY).
+      if (m.isHouse) d.cell.styles.fontStyle = 'bold';
+      if (col >= 2 && KEY_WINDOWS.has(cols[col - 2][0])) d.cell.styles.fillColor = KEY_SHADE;
       // As on screen: the house's name and every figure above zero in the
       // text's ink; red alone marks a figure below.
       if (col >= 2) {

@@ -81,14 +81,23 @@ def get(procode: str) -> dict | None:
 
 
 def create(procode: str, display_name: str, base_currency: str = "PEN",
-           fund: int | None = None) -> dict:
+           fund: int | None = None, unassign: bool = False) -> dict:
     """
     Creates a benchmark or renames it (the procode is the identity) and,
     when a fund type is given, assigns it to the house's fund of that
-    type - the block of the return tables it will appear in.
+    type - the block of the return tables it will appear in. A fund has
+    one benchmark at a time: the one that held it is left unassigned and
+    named under "displaced". `unassign` takes this benchmark's own link
+    away; with neither, the link stays as it was.
     """
+    if fund is not None and unassign:
+        raise ValueError("Give a fund or ask to unassign, not both.")
+    displaced: list[dict] = []
     with get_connection() as conn:
         bench = definitions.ensure_benchmark(conn, procode, display_name, base_currency)
+        if unassign:
+            definitions.unassign(conn, bench["portfolio_id"])
+            bench = definitions.benchmark_by_procode(conn, bench["procode"])
         if fund is not None:
             if int(fund) not in afps.funds():
                 raise ValueError(f"Unknown fund type {fund}.")
@@ -97,9 +106,12 @@ def create(procode: str, display_name: str, base_currency: str = "PEN",
             if entity_id is None:
                 raise ValueError(
                     f"{target} is not registered yet: load the valor cuota book first.")
-            definitions.assign(conn, bench["portfolio_id"], entity_id)
+            displaced = definitions.assign(conn, bench["portfolio_id"], entity_id)
             bench = definitions.benchmark_by_procode(conn, bench["procode"])
-        return _summary(conn, bench)
+        return {**_summary(conn, bench),
+                "displaced": [{"procode": d["procode"],
+                               "display_name": d["display_name"] or d["procode"]}
+                              for d in displaced]}
 
 
 def delete(procode: str) -> dict:

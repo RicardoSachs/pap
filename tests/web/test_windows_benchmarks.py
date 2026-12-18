@@ -19,7 +19,11 @@ from src.db.bootstrap import create_schema
 from src.db.queries import get_or_create_entity_id
 from src.pipelines.analytics.benchmark import definitions
 from src.pipelines.prices.sbs.valor_cuota import afps
-from web.api.services.spp import LEVEL_KEYS, _benchmark_rows, _window_returns, house_ranks
+import io
+
+from web.api.services import spp
+from web.api.services.spp import (LEVEL_KEYS, _benchmark_rows, _window_returns, house_ranks,
+                                  window_matrices)
 
 D1, D2, D3, D4, D5 = (dt.date(2026, 1, d) for d in (5, 6, 7, 8, 9))
 
@@ -62,6 +66,67 @@ def test_the_house_is_ranked_per_window_with_and_without_its_benchmarks():
     # two readings are the same.
     assert ranks[0]["values"] == ranks[1]["values"] == {"mtd": 1, "m6": 1, "ytd": 1}
     assert house_ranks(absolute, "NOBODY", ["mtd"]) == []
+
+
+MATRIX_ROWS = [
+    {"afp": "A", "fund": 2, "values": {"ytd": 0.05, "a3": 0.04, "a5": None, "a10": 0.01, "mtd": 9}},
+    {"afp": "HOUSE", "fund": 2, "values": {"ytd": 0.06, "a3": 0.03, "a5": 0.02, "a10": None, "mtd": 9}},
+    {"afp": "Index", "fund": 2, "benchmark": True, "procode": "IDX",
+     "values": {"ytd": 0.04, "a3": None, "a5": None, "a10": None}},
+    {"afp": "HOUSE", "fund": 3, "values": {"ytd": 0.1, "a3": 0.1, "a5": 0.1, "a10": 0.1}},
+    {"afp": "A", "fund": 1, "values": {"ytd": 0.1, "a3": 0.1, "a5": 0.1, "a10": 0.1}},   # no house fund
+]
+MATRIX_COLUMNS = [["mtd", "MTD", "bps"], ["ytd", "YTD", "pct"], ["a3", "3Y", "pct"],
+                  ["a5", "5Y", "pct"], ["a10", "10Y", "pct"]]
+
+
+def test_the_return_matrices_are_the_tables_in_four_windows():
+    m = window_matrices(MATRIX_ROWS, "HOUSE", MATRIX_COLUMNS)
+    assert m["columns"] == [["ytd", "YTD"], ["a3", "3Y"], ["a5", "5Y"], ["a10", "10Y"]]
+    assert [b["fund"] for b in m["relative"]] == [2, 3]         # the funds the house operates
+
+    relative = m["relative"][0]["series"]
+    assert [(s["name"], s["label"], s["role"]) for s in relative] == [
+        ("A", "HOUSE minus A", "relative")]                     # no bar for the index here
+    assert relative[0]["values"] == {"ytd": pytest.approx(0.01), "a3": pytest.approx(-0.01),
+                                     "a5": None, "a10": None}   # None where a side is missing
+
+    absolute = m["absolute"][0]["series"]
+    assert [(s["name"], s["role"]) for s in absolute] == [("HOUSE", "house"), ("A", "afp")]
+    assert absolute[0]["values"] == {"ytd": 0.06, "a3": 0.03, "a5": 0.02, "a10": None}
+
+    house, index, excess = m["benchmark"][0]["series"]
+    assert [(s["name"], s["role"]) for s in (house, index, excess)] == [
+        ("HOUSE", "house"), ("Index", "benchmark"), ("Excess", "excess")]
+    assert (index["procode"], excess["label"]) == ("IDX", "HOUSE minus Index")
+    assert excess["values"] == {"ytd": pytest.approx(0.02), "a3": None, "a5": None, "a10": None}
+    # A fund without a benchmark keeps its row, with nothing to draw.
+    assert m["benchmark"][1] == {"fund": 3, "series": []}
+    assert m["relative"][1]["series"] == [] and len(m["absolute"][1]["series"]) == 1
+
+
+def test_a_return_matrix_downloads_as_a_small_excel_table(monkeypatch):
+    from openpyxl import load_workbook
+    monkeypatch.setattr(spp, "windows", lambda day, metric: {
+        "control": "2026-11-26",
+        "matrices": window_matrices(MATRIX_ROWS, "HOUSE", MATRIX_COLUMNS)})
+
+    data, control = spp.window_matrix_xlsx(None, "benchmark")
+    sheet = load_workbook(io.BytesIO(data)).active
+    assert control == "2026-11-26" and sheet.title == "Fund vs benchmark"
+    rows = list(sheet.iter_rows(values_only=True))
+    assert rows[0] == ("Fund", "Series", "YTD", "3Y", "5Y", "10Y")
+    assert [r[:3] for r in rows[1:]] == [
+        ("Fund 2", "HOUSE", 0.06), ("Fund 2", "Index", 0.04),
+        ("Fund 2", "HOUSE minus Index", pytest.approx(0.02))]
+    assert rows[2][3:] == (None, None, None)                    # an empty cell, not a zero
+    assert sheet["C2"].number_format == "0.00%"
+
+    relative = load_workbook(io.BytesIO(spp.window_matrix_xlsx(None, "relative")[0])).active
+    assert [r[:2] for r in relative.iter_rows(min_row=2, values_only=True)] == [
+        ("Fund 2", "HOUSE minus A")]
+    with pytest.raises(ValueError, match="not a return matrix"):
+        spp.window_matrix_xlsx(None, "levels")
 
 
 # ---- database half -------------------------------------------------------

@@ -186,6 +186,8 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     assert (table["width"], table["height"]) == ("half", "tall")
     assert (missing["width"], missing["height"]) == ("full", "normal")
     assert [c["label"] for c in table["columns"]] == ["", "26/11", "YTD"]     # no level column
+    # The shade is of the MTD, YTD and FY columns, not of the house row.
+    assert [c.get("shade", False) for c in table["columns"]] == [False, False, True]
     assert [r["cells"][0] for r in table["rows"]] == ["HOUSE", "OTHER", "Index", "Rank"]
     assert table["rows"][0] == {"cells": ["HOUSE", "+12", "+6.10%"],
                                 "tones": [None, "pos", "pos"], "bold": True}

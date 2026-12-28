@@ -55,7 +55,8 @@ def conn():
         connection.close()
 
 
-def _series(conn, procode: str, prices: dict) -> int:
+def _series(conn, procode: str, prices: dict) -> tuple[int, int]:
+    """A fund entity with its SBS series: (entity_id, series_id)."""
     cur = conn.cursor()
     entity = get_or_create_entity_id(conn, procode, "fund", name=procode)
     cur.execute(
@@ -66,14 +67,15 @@ def _series(conn, procode: str, prices: dict) -> int:
     for day, px in prices.items():
         cur.execute("INSERT INTO fact_prices (series_id, date, price, source) "
                     "VALUES (%s, %s, %s, 'sbs_spp')", (series_id, day, px))
-    return series_id
+    return entity, series_id
 
 
-def _own_account(conn, procode: str, cuotas: dict) -> None:
+def _own_account(conn, procode: str, cuotas: dict, entity: int | None = None) -> None:
     cur = conn.cursor()
     cur.execute(
-        "INSERT INTO dim_portfolio (procode, source, portfolio_type, status) "
-        "VALUES (%s, 'fms', 'own_account', 'active') RETURNING portfolio_id", (procode,))
+        "INSERT INTO dim_portfolio (procode, source, portfolio_type, status, parent_entity_id) "
+        "VALUES (%s, 'fms', 'own_account', 'active', %s) RETURNING portfolio_id",
+        (procode, entity))
     pid = cur.fetchone()["portfolio_id"]
     for day, cuota in cuotas.items():
         cur.execute(
@@ -82,17 +84,18 @@ def _own_account(conn, procode: str, cuotas: dict) -> None:
 
 
 @needs_db
-def test_the_tail_is_the_matching_own_account_after_the_last_sbs_date(conn):
-    series_id = _series(conn, "TEST_TAIL_FUND", {D1: 10.0, D2: 11.12345678})
-    # Same number on the last SBS date -> this is the fund; D1 and D2 are
-    # the SBS's, only D3 and D4 come from FMS.
-    _own_account(conn, "TEST_TAIL_MATCH", {D1: 10.0, D2: 11.12345678, D3: 12.0, D4: 13.0})
-    # Another fund of the house: a different valor cuota, never read.
-    _own_account(conn, "TEST_TAIL_OTHER", {D2: 25.0, D3: 26.0})
+def test_the_tail_is_the_linked_own_account_after_the_last_sbs_date(conn):
+    entity, series_id = _series(conn, "TEST_TAIL_FUND", {D1: 10.0, D2: 11.12345678})
+    # An own account with the same figures but no link is not the fund.
+    _own_account(conn, "TEST_TAIL_UNLINKED", {D2: 11.12345678, D3: 99.0})
+    assert _fms_tail(conn, series_id) == {}
+    # The linked one is: D1 and D2 are the SBS's, D3 and D4 come from FMS.
+    _own_account(conn, "TEST_TAIL_LINKED", {D1: 10.0, D2: 11.12345678, D3: 12.0, D4: 13.0},
+                 entity)
     assert _fms_tail(conn, series_id) == {D3: 12.0, D4: 13.0}
 
-    # Once the SBS publishes D3 with another figure, the seam is not
-    # trusted: no tail, the fund stops at the SBS date.
+    # The SBS publishes D3 with another figure: the two sources disagree
+    # on the seam, so the FMS date after it is not used.
     conn.cursor().execute("INSERT INTO fact_prices (series_id, date, price, source) "
                           "VALUES (%s, %s, 12.5, 'sbs_spp')", (series_id, D3))
     assert _fms_tail(conn, series_id) == {}

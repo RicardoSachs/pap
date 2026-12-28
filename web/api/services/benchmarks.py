@@ -398,38 +398,51 @@ def _own_dates(conn, series_id: int) -> list:
 # the same number (they differ in stored precision only).
 TAIL_TOLERANCE = 1e-6
 
-# ponytail: the FMS portfolio of a house fund is found by VALUE, not by a
-# stored link: the own account whose valor cuota on the last SBS date
-# equals the SBS figure. No link to maintain, and it is also the guard of
-# the seam - if the two disagree on that day (or FMS has no row for it)
-# there is no tail and the fund simply stops at the SBS date. Put the
-# link in dim_portfolio.parent_entity_id if a fund ever needs one.
+# The FMS portfolio of a house fund is the own account whose
+# dim_portfolio.parent_entity_id is the fund's entity (the one that carries
+# the SBS series; 22_dim_portfolio.sql). `seam` is that portfolio's valor
+# cuota on the last SBS date, read to check the two sources agree there.
 _FMS_TAIL_SQL = """
     WITH last AS (
         SELECT date, price FROM fact_prices
         WHERE series_id = %(series_id)s ORDER BY date DESC LIMIT 1
     )
-    SELECT v.date, v.valor_cuota
-    FROM last
-    JOIN fact_portfolio_valuation a
-      ON a.date = last.date
-     AND ABS(a.valor_cuota::double precision - last.price) <= %(tol)s * last.price
+    SELECT p.procode, v.date, v.valor_cuota,
+           last.date AS seam_date, last.price AS sbs, a.valor_cuota AS seam
+    FROM series_registry sr
+    CROSS JOIN last
     JOIN dim_portfolio p
-      ON p.portfolio_id = a.portfolio_id AND p.source = a.source
-     AND p.portfolio_type = 'own_account'
+      ON p.parent_entity_id = sr.entity_id AND p.portfolio_type = 'own_account'
     JOIN fact_portfolio_valuation v
-      ON v.portfolio_id = a.portfolio_id AND v.source = a.source AND v.date > last.date
-    ORDER BY v.date
+      ON v.portfolio_id = p.portfolio_id AND v.source = p.source AND v.date > last.date
+    LEFT JOIN fact_portfolio_valuation a
+      ON a.portfolio_id = p.portfolio_id AND a.source = p.source AND a.date = last.date
+    WHERE sr.series_id = %(series_id)s
+    ORDER BY v.date, p.portfolio_id
 """
 
 
 def _fms_tail(conn, series_id: int) -> dict:
-    """{date: valor cuota} the house fund has in FMS AFTER the last date of
-    its SBS series `series_id`. Empty when the SBS is up to date, or when
-    no own account matches the SBS figure on that last date."""
+    """
+    {date: valor cuota} the house fund has in FMS AFTER the last date of
+    its SBS series `series_id`. Empty when the SBS is up to date or no
+    own account is linked to the fund's entity.
+
+    The seam is checked: on the last SBS date the linked portfolio must
+    hold the same figure (TAIL_TOLERANCE). If it does not, or has no row
+    that day, the tail is dropped with a warning - a wrong link or a
+    restated close would otherwise show up as a jump in the daily return.
+    """
     cur = conn.cursor()
-    cur.execute(_FMS_TAIL_SQL, {"series_id": series_id, "tol": TAIL_TOLERANCE})
-    return {r["date"]: float(r["valor_cuota"]) for r in cur.fetchall()}
+    cur.execute(_FMS_TAIL_SQL, {"series_id": series_id})
+    rows = cur.fetchall()
+    for r in rows:
+        if r["seam"] is None or abs(float(r["seam"]) - r["sbs"]) > TAIL_TOLERANCE * r["sbs"]:
+            logger.warning(
+                f"{r['procode']}: FMS valor cuota on {r['seam_date']} is {r['seam']}, "
+                f"the SBS has {r['sbs']}; FMS dates after it are not used.")
+            return {}
+    return {r["date"]: float(r["valor_cuota"]) for r in rows}
 
 
 def _house_series(bench: dict) -> dict | None:

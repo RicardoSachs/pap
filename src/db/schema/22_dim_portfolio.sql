@@ -13,7 +13,19 @@
 -- The same logical portfolio coming from two sources is two rows
 -- (different source values). parent_entity_id links ETF and benchmark
 -- portfolios back to their dim_entity row so price + holdings can be
--- joined.
+-- joined. An FMS own account uses it the same way: its entity is the
+-- house's SPP fund (SPP_<HOUSE>_F<n>), the one that carries its valor
+-- cuota from the SBS. The Benchmarks panel follows that link to read the
+-- FMS valor cuota on the days the SBS has not published yet
+-- (web/api/services/benchmarks.py::_fms_tail). The seed loader does not
+-- set it (ON CONFLICT DO NOTHING); it is set once per fund by hand:
+--
+--   UPDATE dim_portfolio p
+--      SET parent_entity_id = e.entity_id, updated_at = CURRENT_TIMESTAMP
+--     FROM dim_entity e
+--    WHERE p.source = 'fms' AND p.portfolio_type = 'own_account'
+--      AND p.procode = '<CodigoFondo>'
+--      AND e.procode = 'SPP_<HOUSE>_F<n>' AND e.entity_type = 'fund';
 --
 -- Status reuses the standard lifecycle:
 --   backfill-pending | active | suspended | inactive | error-hold

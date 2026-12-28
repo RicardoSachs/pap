@@ -617,6 +617,11 @@ def _load_spp(conn, days: list[date], t0: int, funds: dict, spp_last: date) -> N
             rows += _price_rows(ids["CUOTAS"], afps.SOURCE_SBS_SPP, grid, cuotas, book0)
             rows += _price_rows(ids["FONDO_SOLES"], afps.SOURCE_SBS_SPP, grid, cuotas * level, book0)
 
+        # the FMS fund is the house's SPP fund entity (22_dim_portfolio.sql)
+        cur.execute(
+            "UPDATE dim_portfolio p SET parent_entity_id = e.entity_id FROM dim_entity e "
+            "WHERE p.portfolio_id = %s AND e.procode = %s AND e.entity_type = 'fund'",
+            (pid, afps.procode(house, fund)))
         cuota = house_level[w0] * nav / nav[0]           # runs one day past the SPP book
         cur.executemany(
             "INSERT INTO fact_portfolio_valuation (portfolio_id, date, source, valor_cuota, "

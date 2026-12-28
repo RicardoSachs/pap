@@ -20,7 +20,9 @@
 #   deadline             optional "HH:MM" (quoted, or YAML reads it as a
 #                        number) in `timezone`: a polling job whose gate
 #                        is still closed at this time lands in job_runs
-#                        as an error. Set it to the last slot.
+#                        as an error. Set it to the last slot. (benchmarks
+#                        runs at that point anyway, then reports what was
+#                        missing: RUN_AT_DEADLINE in scripts/scheduler.py.)
 #   timezone             optional IANA name; defaults to the
 #                        machine timezone from machine_config
 #   misfire_grace_time   optional seconds; defaults to 3600. For a
@@ -35,10 +37,16 @@
 #                                  are on the network share
 #   09:00-12:00  acquire_lva       hourly; scrapes the prev Lima business
 #                                  day from the LVA portal and loads it
+#   09:30-12:30  benchmarks        hourly; runs once every constituent of
+#                                  the baskets holds its date, and at
+#                                  12:30 regardless
 #   10:00-15:30  positions_fms    every 30 min; runs once every fund has
 #                                  a CierreIDI (accounting close) for the
 #                                  prev reporting day
-#   15:00-17:30  acquire_spp       every 30 min; one visible-Chrome scrape
+#   10:15-15:45  tracking_error    every 30 min; runs once positions_fms
+#                                  succeeded and the benchmarks hold the
+#                                  prev reporting day
+#   15:00-17:30  acquire_spp      every 30 min; one visible-Chrome scrape
 #                                  per slot until the book holds t-2
 #   16:30        prices_bloomberg  America/New_York — DST-proof "after
 #                                  NYSE close" regardless of season
@@ -64,12 +72,39 @@ jobs:
     minute: 0
     timezone: America/New_York
 
+  # Gate: every price and FX leg of the baskets in force holds the date its
+  # source should have by now (Bloomberg: prev NYSE day, from the evening
+  # before; LVA: prev Lima day, from acquire_lva; SBS: prev reporting day,
+  # from ingest_sbs). The window covers the two morning feeds: keep it
+  # reaching past their last slots. At the deadline it runs anyway, with the
+  # missing legs carried forward, and lands as an error naming them; the
+  # next complete run restates that day.
+  benchmarks:
+    machine: I7-SERVER
+    day_of_week: mon-fri
+    hour: "9-12"
+    minute: 30
+    timezone: America/Lima
+    deadline: "12:30"
+    misfire_grace_time: 1800
+
   dim_enrichment:
     machine: BLOOMBERG-MSI
     day_of_week: mon
     hour: 10
     minute: 0
     timezone: America/New_York   # office hours follow the NYSE session
+
+  # Look-through currency weights of held funds, BQL through Excel.
+  # Weekly on purpose: it re-pulls the LAST MONTH-END each time, so the
+  # snapshot fills in as fund filings reach Bloomberg. After
+  # dim_enrichment, which is what classifies a new holding as a fund.
+  fund_currency_bloomberg:
+    machine: BLOOMBERG-MSI
+    day_of_week: mon
+    hour: 11
+    minute: 0
+    timezone: America/New_York
 
   acquire_sbs:
     machine: BLOOMBERG-MSI
@@ -108,6 +143,20 @@ jobs:
     hour: "10-15"
     minute: "0,30"
     deadline: "15:30"
+    misfire_grace_time: 1500
+
+  # Gate: positions_fms succeeded today ON THIS MACHINE (keep the two jobs
+  # on the same one) and every stored tracking error history has the
+  # fund's valuation and the benchmark's holdings on the prev reporting
+  # day. Slots sit a quarter of an hour behind positions_fms's, and the
+  # deadline behind its deadline. Extends the histories that exist; a
+  # new pair is started once from the Risk page.
+  tracking_error:
+    machine: I7-SERVER
+    day_of_week: mon-fri
+    hour: "10-15"
+    minute: "15,45"
+    deadline: "15:45"
     misfire_grace_time: 1500
 
   # No gate (the WAF blocks anything lighter than Chrome): each slot is a

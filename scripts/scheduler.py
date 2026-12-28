@@ -25,6 +25,8 @@
 #       gate   optional `ready()` probe of the SOURCE says no
 #                before `deadline`                       -> skip, no row
 #                at/after `deadline`                     -> error row
+#                  (a job in RUN_AT_DEADLINE runs anyway at that point
+#                  and reports what was missing itself)
 #       else   run (tracked as usual)
 #     Jobs return None when they found nothing to load (SPP: the SBS
 #     has not published yet) so the day stays open for the next slot.
@@ -39,7 +41,11 @@
 # Daily chain (see schedules.yaml for the windows):
 #   acquire_sbs -> ingest_sbs (when the files are on the share) ->
 #   acquire_lva (morning slots until the prev Lima day is loaded) ->
+#   benchmarks (once every constituent holds its date; at the deadline
+#   regardless, carrying the missing ones forward) ->
 #   positions_fms (when every fund has a CierreIDI) ->
+#   tracking_error (once positions_fms succeeded and the benchmarks
+#   hold the day) ->
 #   acquire_spp (afternoon slots until the book holds t-2) ->
 #   prices_bloomberg (16:30 America/New_York, DST-proof) ->
 #   dividends_bloomberg (17:00 America/New_York).
@@ -200,10 +206,14 @@ def _gated(
     ready: Optional[Callable[[], bool]],
     deadline: Optional[dtime],
     tz: ZoneInfo,
+    run_at_deadline: bool = False,
 ) -> Callable[[], None]:
     """Per-slot decision for polling jobs (see banner). A probe that
     raises counts as not ready: the deadline turns a persistently
-    unreachable source into one error row instead of one per slot."""
+    unreachable source into one error row instead of one per slot.
+    With run_at_deadline the job itself runs at the deadline on a closed
+    gate, for a job that can work with what is there; it is expected to
+    raise after its work, naming what was missing."""
     tracked = _tracked(job_id, fn)
 
     def not_ready() -> None:
@@ -222,6 +232,10 @@ def _gated(
                 ok = False
             if not ok:
                 if deadline is not None and datetime.now(tz).time() >= deadline:
+                    if run_at_deadline:
+                        logger.warning(f"{job_id}: source not ready at deadline, running anyway")
+                        tracked()
+                        return
                     _tracked(job_id, not_ready)()  # error row, then raises
                 logger.info(f"{job_id}: source not ready, slot skipped")
                 return
@@ -266,6 +280,47 @@ def _fms_closed() -> bool:
     return expected > 0 and closed >= expected
 
 
+def _benchmark_constituents_ready() -> bool:
+    """Gate for benchmarks: every price and FX leg of the baskets in
+    force holds the date its source should have by now (Bloomberg, LVA,
+    SBS: each on its own calendar). A probe of the DATA, so a day loaded
+    by hand opens it too."""
+    from src.pipelines.analytics.benchmark.run import stale_constituents
+
+    stale = stale_constituents()
+    logger.info(f"benchmark constituents probe: {len(stale)} behind"
+                + (f" ({_stale_text(stale)})" if stale else ""))
+    return not stale
+
+
+def _stale_text(stale: list[dict], limit: int = 8) -> str:
+    """'LABEL [source] last 2026-12-18, ...' - short enough for job_runs.error."""
+    parts = [f"{s['label']} [{s['source']}] last {s['last'] or 'never'}" for s in stale[:limit]]
+    more = len(stale) - limit
+    return ", ".join(parts) + (f", and {more} more" if more > 0 else "")
+
+
+def _tracking_error_ready() -> bool:
+    """Gate for tracking_error: positions_fms has SUCCEEDED today on this
+    machine (all four feeds: a tracking error over positions missing the
+    forwards would be a wrong number, stored) and every stored history
+    has both sides on the previous reporting day (the benchmark's
+    holdings come from the benchmarks job). Not a probe of the data
+    alone, unlike the other gates: a day loaded by hand is extended by
+    hand too (scripts/run_tracking_error.py)."""
+    from src.calendars.calendar_sbs import prev_reporting_day
+    from src.pipelines.analytics.tracking_error.run import pending
+
+    if not _done_today("positions_fms"):
+        logger.info("tracking error probe: positions_fms has not succeeded today")
+        return False
+    behind = pending(prev_reporting_day(date.today()))
+    logger.info(f"tracking error probe: {len(behind)} history(ies) missing a side"
+                + (": " + ", ".join(f"{h['portfolio']} vs {h['benchmark']}" for h in behind)
+                   if behind else ""))
+    return not behind
+
+
 # ---- Beep helper (SBS image-pad login alert) -------------------
 
 def _beep_until_stopped(stop_event: threading.Event) -> None:
@@ -304,6 +359,18 @@ def job_dividends_bloomberg() -> date:
     run_date = date.today()
     run(run_date=run_date)
     return run_date
+
+
+def job_fund_currency_bloomberg() -> date:
+    """Look-through currency breakdown of held funds, BQL through Excel.
+    Weekly re-pull of the last month-end: a snapshot is replaced, so a
+    filing Bloomberg publishes late is picked up without a monthly
+    trigger. Needs the Terminal logged in and Excel free."""
+    logger.info("--- job: fund currency bloomberg ---")
+    from src.pipelines.funds.bloomberg.currency.run import last_month_end, run
+    as_of = last_month_end()
+    run(dates=[as_of])
+    return as_of
 
 
 def job_dim_enrichment() -> None:
@@ -437,6 +504,55 @@ def job_positions_fms() -> date:
     return run_date
 
 
+def job_benchmarks() -> date:
+    """Materializes every active benchmark that has a version: holdings,
+    valuation and the level series (source 'model'). Postgres only.
+
+    A polling job gated on its own constituents
+    (_benchmark_constituents_ready): the level of a day is computed once
+    every leg of every basket holds that day, whichever source arrives
+    last. It is also in RUN_AT_DEADLINE: at the last slot it runs with
+    what is there - a missing leg is carried forward at its last price -
+    and then RAISES naming those legs, so the levels advance and job_runs
+    still shows the day red with the reason (same shape as
+    positions_fms). The next complete run restates that day.
+
+    A FULL rebuild each day on purpose: it restates the dates a late
+    price or a new adjustment factor changes (dividends_bloomberg logs
+    which benchmarks it left behind); unchanged rows are not rewritten."""
+    # ponytail: full history, row by row, every day; pass from_date (a
+    # few weeks back) if the run time ever matters.
+    logger.info("--- job: benchmarks ---")
+    from src.pipelines.analytics.benchmark.run import run_materialize, stale_constituents
+
+    summaries = run_materialize()
+    if not summaries:
+        raise RuntimeError("No benchmark with a version to materialize.")
+    through = max(s["to"] for s in summaries)
+    stale = stale_constituents()
+    if stale:
+        raise RuntimeError(
+            f"Materialized through {through} with {len(stale)} constituent(s) "
+            f"carried forward: {_stale_text(stale)}")
+    return through
+
+
+def job_tracking_error() -> date:
+    """Extends every stored ex-ante tracking error history
+    (fact_tracking_error) to the previous reporting day, with the
+    estimator each was stored with. Postgres only. Gated on
+    _tracking_error_ready: after positions_fms and benchmarks. A pair
+    nobody ever computed a history for is not started here - that is
+    done once from the Risk page or scripts/run_tracking_error.py."""
+    from src.calendars.calendar_sbs import prev_reporting_day
+    from src.pipelines.analytics.tracking_error.run import run_scheduled
+
+    run_date = prev_reporting_day(date.today())
+    logger.info(f"--- job: tracking error | date={run_date} ---")
+    run_scheduled(run_date)
+    return run_date
+
+
 # ---- Registration ----------------------------------------------
 
 def _register(
@@ -453,7 +569,7 @@ def _register(
     tz = ZoneInfo(cfg.get("timezone", TZ))
     deadline = dtime.fromisoformat(cfg["deadline"]) if "deadline" in cfg else None
     scheduler.add_job(
-        _gated(job_id, fn, ready, deadline, tz),
+        _gated(job_id, fn, ready, deadline, tz, run_at_deadline=job_id in RUN_AT_DEADLINE),
         CronTrigger(
             day_of_week=cfg["day_of_week"],
             hour=cfg["hour"],
@@ -469,17 +585,24 @@ def _register(
 
 
 # job_id -> (fn, display name, readiness gate, capability it needs).
-# ingest_sbs needs none: any machine with the share and Postgres can run it.
+# ingest_sbs needs none: any machine with the share and Postgres can run it;
+# benchmarks and tracking_error need none either (Postgres only).
 JOBS: dict[str, tuple[Callable, str, Optional[Callable[[], bool]], Optional[Callable[[], bool]]]] = {
     "prices_bloomberg": (job_prices_bloomberg, "Bloomberg daily prices",   None,             bloomberg_enabled),
     "dividends_bloomberg": (job_dividends_bloomberg, "Bloomberg adjustment factors", None,    bloomberg_enabled),
-    "dim_enrichment":   (job_dim_enrichment,   "Bloomberg dim enrichment", None,             bloomberg_enabled),
+    "fund_currency_bloomberg": (job_fund_currency_bloomberg, "Bloomberg fund currency breakdown", None, bloomberg_enabled),
+    "dim_enrichment":   (job_dim_enrichment,  "Bloomberg dim enrichment", None,             bloomberg_enabled),
     "acquire_sbs":      (job_acquire_sbs,      "SBS daily acquisition",    None,             scraper_enabled),
     "acquire_spp":      (job_acquire_spp,      "SPP valor cuota scrape",   None,             scraper_enabled),
     "acquire_lva":      (job_acquire_lva,      "LVA indices scrape + load", None,            scraper_enabled),
     "ingest_sbs":       (job_ingest_sbs,      "SBS ingestion",            _sbs_files_ready, None),
     "positions_fms":    (job_positions_fms,    "FMS daily positions",      _fms_closed,      fms_enabled),
+    "benchmarks":       (job_benchmarks,       "Benchmark materialization", _benchmark_constituents_ready, None),
+    "tracking_error":   (job_tracking_error,   "Tracking error history",   _tracking_error_ready, None),
 }
+
+# Polling jobs that run at their deadline even on a closed gate (_gated).
+RUN_AT_DEADLINE = {"benchmarks"}
 
 
 def _env_jobs() -> list[str]:

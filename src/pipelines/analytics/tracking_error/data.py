@@ -351,6 +351,30 @@ def common_dates(conn, port: dict, benchmark_id: int,
     return [r["date"] for r in cur.fetchall()]
 
 
+def histories(conn) -> list[dict]:
+    """
+    Every stored history: one row per (fund, benchmark, estimator) with
+    its last date, for the pairs whose benchmark is still active. This
+    is what the scheduled run extends - a history exists because someone
+    computed it once (the Risk page or the CLI), with that estimator.
+    """
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT p.procode AS portfolio, p.portfolio_id, p.source,
+               b.procode AS benchmark, b.portfolio_id AS benchmark_portfolio_id,
+               t.window_days, t.halflife_days, MAX(t.date) AS last
+        FROM fact_tracking_error t
+        JOIN dim_portfolio p ON p.portfolio_id = t.portfolio_id
+        JOIN dim_portfolio b ON b.portfolio_id = t.benchmark_portfolio_id
+        WHERE b.status = 'active'
+        GROUP BY p.procode, p.portfolio_id, p.source, b.procode, b.portfolio_id,
+                 t.window_days, t.halflife_days
+        ORDER BY p.procode, b.procode, t.window_days, t.halflife_days
+        """)
+    return cur.fetchall()
+
+
 UPSERT_TE = """
     INSERT INTO fact_tracking_error
         (portfolio_id, benchmark_portfolio_id, date, window_days, halflife_days,

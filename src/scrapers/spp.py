@@ -88,7 +88,16 @@ def fetch_html(url: str, wait_selector: str | None = None,
     for attempt in range(1, retries + 1):
         p = ctx = None
         try:
-            p = sync_playwright().start()
+            try:
+                p = sync_playwright().start()
+            except FileNotFoundError as exc:
+                # Python could not spawn Playwright's own driver
+                # (playwright/driver/node.exe). Chrome is not involved yet.
+                raise ChromeMissing(
+                    "Playwright's driver executable is missing "
+                    "(site-packages/playwright/driver/node.exe): the package "
+                    "is incomplete or the antivirus removed it. Reinstall the "
+                    f"win_amd64 playwright wheel. Detail: {exc}")
             try:
                 ctx = p.chromium.launch_persistent_context(
                     user_data_dir=str(PROFILE_DIR), channel="chrome",

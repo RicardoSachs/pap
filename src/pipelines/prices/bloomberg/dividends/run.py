@@ -72,7 +72,7 @@ def run(run_date: date | None = None, tickers: list[str] | None = None) -> dict 
         logger.warning(
             f"Factors dated before {run_date} were added, changed or removed; earliest {earliest}. "
             f"Benchmarks holding the affected names were materialized without them from {earliest} on: "
-            f"rebuild those (scripts/run_benchmark.py)."
+            f"the benchmarks job restates them on its next run (scripts/run_benchmark.py to do it now)."
         )
 
     logger.info("=== prices/bloomberg/dividends run complete ===")

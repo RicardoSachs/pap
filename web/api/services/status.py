@@ -47,9 +47,12 @@ EXPECTED_LAG = {
     "positions_valuation": 1, "contribution": 1,
     "prices_bloomberg": 1, "prices_sbs": 1, "prices_sbs_spp": 2,
     "prices_lva": 1,
+    # Benchmark levels (job `benchmarks`: the morning after, once every
+    # constituent holds its date, or at its deadline regardless).
+    "prices_model": 1,
 }
-# Feeds no scheduler job writes (benchmark levels: scripts/run_benchmark.py).
-ON_DEMAND = {"prices_model"}
+# Feeds no scheduler job writes. None today.
+ON_DEMAND: set[str] = set()
 
 LEVEL = {
     "ok": "green",

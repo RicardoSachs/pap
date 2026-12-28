@@ -7,6 +7,8 @@
 #   run_series()  the rolling history: for each date of a cadence, the
 #                 weights OF THAT DATE against the covariance of the
 #                 window ENDING on it; stored in fact_tracking_error
+#   run_scheduled()  the scheduler job `tracking_error`: extends every
+#                 stored history to a date (pending() is its gate)
 #   load()        reads everything several dates need in ONE pass
 #                 (weights per date, prices and FX for the whole span)
 #   evaluate()    one date out of loaded inputs, optionally with weight
@@ -357,3 +359,52 @@ def run_series(
         data.store_series(conn, rows)
     logger.info(f"{portfolio} vs {benchmark}: {len(rows)} rows stored in fact_tracking_error")
     return rows
+
+
+# ---- Scheduled run (job `tracking_error`) --------------------------
+
+def pending(as_of: date) -> list[dict]:
+    """The stored histories that cannot reach `as_of` yet: the fund has
+    no valuation or the benchmark no materialized holdings on that date.
+    Empty when every history can be extended (or already holds it)."""
+    with get_connection() as conn:
+        return [h for h in data.histories(conn)
+                if h["last"] < as_of
+                and not data.common_dates(conn, h, h["benchmark_portfolio_id"], as_of, as_of)]
+
+
+def run_scheduled(as_of: date) -> list[dict]:
+    """
+    Extends every stored history (data.histories) to `as_of`: the dates
+    after its last one, DAILY, with the estimator it was stored with. A
+    history kept weekly by hand becomes daily from its last point on.
+    Each history is its own run_series; one that fails does not hold
+    the others back, and the failures are raised together at the end.
+    Returns one summary per history extended.
+    """
+    with get_connection() as conn:
+        stored = [h for h in data.histories(conn) if h["last"] < as_of]
+    if not stored:
+        logger.info(f"No stored tracking error history behind {as_of}.")
+        return []
+
+    summaries, failures = [], []
+    for h in stored:
+        pair = f"{h['portfolio']} vs {h['benchmark']}"
+        try:
+            rows = run_series(
+                h["portfolio"], h["benchmark"], h["last"] + timedelta(days=1), as_of,
+                freq="daily", window_days=h["window_days"],
+                halflife_days=float(h["halflife_days"]) or None)
+        except Exception as exc:
+            logger.error(f"{pair}: tracking error history failed: {exc}")
+            failures.append((pair, exc))
+            continue
+        summaries.append({"portfolio": h["portfolio"], "benchmark": h["benchmark"],
+                          "window_days": h["window_days"], "dates": len(rows),
+                          "to": rows[-1]["date"], "te": rows[-1]["te"]})
+    if failures:
+        names = ", ".join(p for p, _ in failures)
+        raise RuntimeError(
+            f"{len(failures)} tracking error history(ies) failed: {names}") from failures[0][1]
+    return summaries

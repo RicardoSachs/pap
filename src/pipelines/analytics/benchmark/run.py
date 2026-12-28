@@ -10,10 +10,18 @@
 # definitions.define); materialization is derived data and can be
 # re-run at any time - it regenerates the same facts from the same
 # versions.
+#
+# stale_constituents() is the readiness question the scheduler job
+# `benchmarks` asks before and after a run: which legs of the baskets
+# in force today do not hold the date their source should have by now.
+# A stale leg does not stop materialize() - its last price is carried
+# forward - so this is what tells a complete level from an approximate
+# one.
 # ---------------------------------------------------------------
 
 import json
 import logging
+from datetime import date
 from pathlib import Path
 
 from src.db.connection import get_connection
@@ -84,3 +92,87 @@ def run_changelog(procode: str) -> list[dict]:
         if bench is None:
             raise ValueError(f"{procode} is not a benchmark portfolio.")
         return definitions.changelog(conn, bench["portfolio_id"])
+
+
+# ---- Readiness of the constituents ---------------------------------
+
+def expected_date(source: str, today: date) -> date:
+    """The newest date a series of this source should hold on the morning
+    of `today`. Each source publishes on its own calendar: Bloomberg
+    closes with NYSE, LVA with Lima, the SBS files on reporting days
+    (NYSE or Lima open), and the SBS publishes the valor cuota at t-2.
+    A source not named here is held to the previous reporting day."""
+    from src.calendars import calendar_nyse, calendar_xlim
+    from src.calendars.calendar_sbs import prev_reporting_day
+
+    if source == "bloomberg":
+        return calendar_nyse.prev_business_day(today)
+    if source == "lva":
+        return calendar_xlim.prev_business_day(today)
+    if source == "sbs_spp":
+        return prev_reporting_day(prev_reporting_day(today))
+    return prev_reporting_day(today)
+
+
+def stale_legs(legs: list[dict], last_dates: dict, expected_of) -> list[dict]:
+    """The legs whose series is behind. Pure. `legs` carry benchmark,
+    label, series_id, source; `last_dates` is {series_id: date or None};
+    `expected_of(source)` gives the date that source should hold. A
+    series held by several benchmarks is reported once, under the first."""
+    out, seen = [], set()
+    for leg in legs:
+        sid = leg["series_id"]
+        if sid in seen:
+            continue
+        seen.add(sid)
+        last, want = last_dates.get(sid), expected_of(leg["source"])
+        if last is None or last < want:
+            out.append({**leg, "last": last, "expected": want})
+    return out
+
+
+def stale_constituents(today: date | None = None) -> list[dict]:
+    """
+    Every price and FX leg of the version in force today, over the
+    active benchmarks, that does not hold its expected date. Empty when
+    every benchmark can be materialized complete. A constituent that is
+    itself a benchmark (source 'model') is skipped: its level is what
+    materialization produces, in the same run.
+
+    # ponytail: Bloomberg series are all held to the NYSE calendar. An
+    # index of another market is reported stale on that market's
+    # holidays; give those series their own calendar if it gets noisy.
+    """
+    today = today or date.today()
+    legs = []
+    with get_connection() as conn:
+        for bench in definitions.benchmarks(conn):
+            governing = [v for v in definitions.governing_versions(conn, bench["portfolio_id"])
+                         if v["effective_from"] <= today]
+            if not governing:
+                continue
+            for c in definitions.constituents(conn, governing[-1]["version_id"]):
+                legs.append({"benchmark": bench["procode"], "label": c["label"],
+                             "series_id": c["series_id"]})
+                if c["fx_series_id"] is not None:
+                    legs.append({"benchmark": bench["procode"], "label": f"{c['label']} FX",
+                                 "series_id": c["fx_series_id"]})
+        if not legs:
+            return []
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT sr.series_id, sr.source, MAX(p.date) AS last
+            FROM series_registry sr
+            LEFT JOIN fact_prices p ON p.series_id = sr.series_id AND p.date <= %s
+            WHERE sr.series_id = ANY(%s)
+            GROUP BY sr.series_id, sr.source
+            """,
+            (today, sorted({leg["series_id"] for leg in legs})))
+        held = {r["series_id"]: r for r in cur.fetchall()}
+
+    for leg in legs:
+        leg["source"] = held[leg["series_id"]]["source"]
+    legs = [leg for leg in legs if leg["source"] != definitions.SOURCE_MODEL]
+    return stale_legs(legs, {sid: r["last"] for sid, r in held.items()},
+                      lambda source: expected_date(source, today))

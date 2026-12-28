@@ -337,16 +337,23 @@ def benchmark_table(procode: str, limit: int | None) -> dict | None:
         if book.empty:
             return {"procode": procode, "display_name": bench["display_name"] or procode,
                     "columns": [], "rows": [], "missing": 0, "dates": 0}
-        grid = (book if limit is None else book.tail(int(limit)))["date"]
+        grid = list(book["date"])
+        # The days the house fund already has from FMS count as days with
+        # valor cuota: the index is expected on them too.
+        house = _house_series(bench)
+        if house:
+            grid += [d for d in sorted(_fms_tail(conn, house["series_id"])) if d > grid[-1]]
+        if limit is not None:
+            grid = grid[-int(limit):]
         cur = conn.cursor()
         cur.execute(
             "SELECT date, price FROM fact_prices WHERE series_id = %s "
             "AND date BETWEEN %s AND %s",
-            (bench["series_id"], grid.min(), grid.max()))
+            (bench["series_id"], grid[0], grid[-1]))
         stored = {r["date"]: float(r["price"]) for r in cur.fetchall()}
 
     rows, missing = [], 0
-    for day in grid.iloc[::-1]:
+    for day in reversed(grid):
         level = stored.get(day)
         if level is None:
             missing += 1
@@ -360,8 +367,20 @@ def benchmark_table(procode: str, limit: int | None) -> dict | None:
 # The same windows the SPP tablero shows, for one index: its own returns,
 # the house fund it is assigned to, and the fund's excess over it. An
 # assigned index is read on the valor cuota closing grid (forward-filled,
-# as in the SPP tables, so the two screens print the same figures); an
-# unassigned one on its own dates.
+# as in the SPP tables); an unassigned one on its own dates.
+#
+# Two things differ from the SPP tables, both on the newest day only:
+#   - THE FUND RUNS AHEAD OF THE SBS BOOK. The SBS publishes the valor
+#     cuota at t-2; FMS has the house's own at t-1 (the holdings feed
+#     writes it to fact_portfolio_valuation). The house fund is therefore
+#     the SBS series plus the FMS dates after its last one (_fms_tail).
+#     The SBS stays the record: once it publishes a date, that date is
+#     read from it and the FMS figure is no longer used. The SPP module
+#     does not do this - it compares against peers that only exist at t-2.
+#   - THE CONTROL DATE IS THE LAST DAY BOTH SIDES HAVE. Reading the index
+#     at-or-before a day it has not reached would print a flat index and
+#     the fund's whole return as excess; the table stops at the index's
+#     last level instead (_control).
 
 MIN_RISK_OBSERVATIONS = 20
 # The windows long enough to carry a tracking error: from three months on.
@@ -373,6 +392,75 @@ def _own_dates(conn, series_id: int) -> list:
     cur = conn.cursor()
     cur.execute("SELECT date FROM fact_prices WHERE series_id = %s ORDER BY date", (series_id,))
     return [r["date"] for r in cur.fetchall()]
+
+
+# Relative gap under which the FMS and the SBS valor cuota of a day are
+# the same number (they differ in stored precision only).
+TAIL_TOLERANCE = 1e-6
+
+# ponytail: the FMS portfolio of a house fund is found by VALUE, not by a
+# stored link: the own account whose valor cuota on the last SBS date
+# equals the SBS figure. No link to maintain, and it is also the guard of
+# the seam - if the two disagree on that day (or FMS has no row for it)
+# there is no tail and the fund simply stops at the SBS date. Put the
+# link in dim_portfolio.parent_entity_id if a fund ever needs one.
+_FMS_TAIL_SQL = """
+    WITH last AS (
+        SELECT date, price FROM fact_prices
+        WHERE series_id = %(series_id)s ORDER BY date DESC LIMIT 1
+    )
+    SELECT v.date, v.valor_cuota
+    FROM last
+    JOIN fact_portfolio_valuation a
+      ON a.date = last.date
+     AND ABS(a.valor_cuota::double precision - last.price) <= %(tol)s * last.price
+    JOIN dim_portfolio p
+      ON p.portfolio_id = a.portfolio_id AND p.source = a.source
+     AND p.portfolio_type = 'own_account'
+    JOIN fact_portfolio_valuation v
+      ON v.portfolio_id = a.portfolio_id AND v.source = a.source AND v.date > last.date
+    ORDER BY v.date
+"""
+
+
+def _fms_tail(conn, series_id: int) -> dict:
+    """{date: valor cuota} the house fund has in FMS AFTER the last date of
+    its SBS series `series_id`. Empty when the SBS is up to date, or when
+    no own account matches the SBS figure on that last date."""
+    cur = conn.cursor()
+    cur.execute(_FMS_TAIL_SQL, {"series_id": series_id, "tol": TAIL_TOLERANCE})
+    return {r["date"]: float(r["valor_cuota"]) for r in cur.fetchall()}
+
+
+def _house_series(bench: dict) -> dict | None:
+    """The SBS valor cuota series of the house fund a benchmark is
+    assigned to (spp._registry's row), or None when it is unassigned."""
+    fund = _fund_of(bench.get("assigned_procode"))
+    if fund is None:
+        return None
+    reg = spp._registry(["valor_cuota"], funds=[fund], names=[spp.house()])
+    return reg[0] if reg else None
+
+
+def _fund_levels(prices: pd.DataFrame, tail: dict, date_from=None, date_to=None) -> pd.Series:
+    """The house fund's level series by date: the SBS prices (spp._prices'
+    frame, already bounded) plus the FMS tail inside the same bounds."""
+    lo = pd.to_datetime(date_from).date() if date_from else None
+    hi = pd.to_datetime(date_to).date() if date_to else None
+    levels = dict(zip(prices["date"], prices["price"].astype(float)))
+    levels.update({d: v for d, v in tail.items()
+                   if (lo is None or d >= lo) and (hi is None or d <= hi)})
+    return pd.Series(levels, dtype=float).sort_index()
+
+
+def _control(conn, series_id: int, dates: list):
+    """The control date: the last of `dates` (the fund's grid) the index
+    has reached. With an index that has no level at all it is the last
+    fund date, so the fund's own row still prints."""
+    cur = conn.cursor()
+    cur.execute("SELECT MAX(date) AS last FROM fact_prices WHERE series_id = %s", (series_id,))
+    last = cur.fetchone()["last"]
+    return (spp._control_date(dates, last) if last else None) or dates[-1]
 
 
 def windows(procode: str) -> dict | None:
@@ -388,23 +476,27 @@ def windows(procode: str) -> dict | None:
         fund = _fund_of(bench.get("assigned_procode"))
         reg = spp._registry(["valor_cuota"]) if fund is not None else []
         house_name = spp.house() if fund is not None else None
-        house_col = next((s["col"] for s in reg
-                          if s["fund"] == fund and s["afp"] == house_name), None)
-        dates = spp._grid(reg) if house_col else []
-        if not dates:
-            house_col = None
+        house_series = next((s for s in reg
+                             if s["fund"] == fund and s["afp"] == house_name), None)
+        dates = spp._grid(reg) if house_series else []
+        tail: dict = {}
+        if dates:
+            tail = _fms_tail(conn, house_series["series_id"])
+            dates = dates + [d for d in sorted(tail) if d > dates[-1]]
+        else:
+            house_series = None
             dates = _own_dates(conn, bench["series_id"])
         if not dates:
             return empty
-        ref = spp.reference_dates(dates, dates[-1])
+        ref = spp.reference_dates(dates, _control(conn, bench["series_id"], dates))
         stored = spp._levels_at_or_before(conn, [bench["series_id"]], ref.values())
         lv = stored.get(bench["series_id"], {})
 
     keys = [k for k, _, u in spp.RETURN_KEYS if u != "level"]
     own = spp._window_returns({k: (lv.get(d) if d is not None else None) for k, d in ref.items()})
     rows = [{"label": name, "kind": "benchmark", "values": {k: own.get(k) for k in keys}}]
-    if house_col:
-        at = spp._at([s for s in reg if s["col"] == house_col], ref.values()).get(house_col, {})
+    if house_series:
+        at = {**spp._at([house_series], ref.values())[house_series["col"]], **tail}
         fund_r = spp._window_returns({k: (at.get(d) if d is not None else None)
                                       for k, d in ref.items()})
         label = f"{house_name} F{fund}"
@@ -412,13 +504,14 @@ def windows(procode: str) -> dict | None:
                         "values": {k: fund_r.get(k) for k in keys}})
         rows.append({"label": "Excess", "kind": "excess",
                      "values": spp._excess(fund_r, own, keys)})
-        rows += _risk_rows(procode, [s for s in reg if s["col"] == house_col], ref, keys)
+        rows += _risk_rows(procode, [house_series], ref, keys, tail)
     return {"procode": procode, "control": str(ref["t"]),
             "dates": {k: (str(x) if x else None) for k, x in ref.items()},
             "columns": spp.return_columns(ref, with_level=False), "rows": rows}
 
 
-def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list) -> list[dict]:
+def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list,
+               tail: dict | None = None) -> list[dict]:
     """
     The tracking error and information ratio rows of the windows table:
     the fund against the index over each window of RISK_WINDOW_KEYS, from
@@ -434,8 +527,7 @@ def _risk_rows(procode: str, fund_series: list[dict], ref: dict, keys: list) -> 
         first, last = min(bases.values()), ref["t"]
         df = levels(procode, first, last)
         own = pd.Series(df["level"].to_numpy(dtype=float), index=list(df["date"]))
-        prices = spp._prices(fund_series, first, last)
-        fund = pd.Series(prices["price"].astype(float).to_numpy(), index=list(prices["date"]))
+        fund = _fund_levels(spp._prices(fund_series, first, last), tail or {}, first, last)
         for k, base in bases.items():
             m = risk_metrics(own[own.index >= base], fund[fund.index >= base])
             te[k], ir[k] = m["tracking_error"], m["information_ratio"]
@@ -501,14 +593,14 @@ def risk(procode: str, date_from=None, date_to=None) -> dict | None:
         return None
     df = levels(procode, date_from, date_to)
     own = pd.Series(df["level"].to_numpy(dtype=float), index=list(df["date"]))
-    fund = _fund_of(bench.get("assigned_procode"))
     fund_levels, label = None, None
-    if fund is not None:
-        house_name = spp.house()
-        reg = spp._registry(["valor_cuota"], funds=[fund], names=[house_name])
-        prices = spp._prices(reg, date_from, date_to)
-        if not prices.empty:
-            fund_levels = pd.Series(prices["price"].astype(float).to_numpy(),
-                                    index=list(prices["date"]))
-            label = f"{house_name} F{fund}"
+    house_series = _house_series(bench)
+    if house_series:
+        with get_connection() as conn:
+            tail = _fms_tail(conn, house_series["series_id"])
+        stitched = _fund_levels(spp._prices([house_series], date_from, date_to),
+                                tail, date_from, date_to)
+        if not stitched.empty:
+            fund_levels = stitched
+            label = f"{house_series['afp']} F{house_series['fund']}"
     return {"procode": procode, "fund": label, **risk_metrics(own, fund_levels)}

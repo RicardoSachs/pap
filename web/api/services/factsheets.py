@@ -1214,9 +1214,11 @@ def _ante_and_post(ctx: Context, params: dict, field: str, what: str, rolling, s
         rows, fund, *_ = _risk_history(ctx, params)
         stored = _stored(rows, field, what)
         kind = fund_type(fund)
-        own = fund.get("portfolio_type") == "own_account"
+        # The estimate in a neutral gray, finely dotted and of normal weight:
+        # in the fund's own color it was the realized line again, dashed.
+        # The color stays with what the returns did.
         traces.append(_line(f"Ex-ante · {_risk_name(fund)}", [[h["date"], h[field] * scale] for h in stored],
-                            own, short="Ex-ante", dash="dash", **({"color_of": ctx.house} if own else {})))
+                            short="Ex-ante", dash="dot", estimate=True))
     except BlockError as exc:
         lacking.append(f"Ex-ante not drawn: {exc}")
 
@@ -1238,8 +1240,9 @@ def _ante_and_post(ctx: Context, params: dict, field: str, what: str, rolling, s
         lacking.append(f"The two sides are of different funds: {_risk_name(fund)} and Fund {data['fund']}.")
     return {"traces": traces,
             "type": None if differ else (data["fund"] if kind is None else kind),
-            "said": " ".join(["Ex-ante (dashed): the risk of the portfolio held at each date. Ex-post "
-                              "(solid): what the fund's returns realized.", *lacking]),
+            "said": " ".join(["Ex-ante (gray, dotted): the risk of the portfolio held at each date. "
+                              "Ex-post (solid, in the fund's color): what the fund's returns realized.",
+                              *lacking]),
             "subtitle": f"{_risk_name(fund) if fund else 'Fund ' + str(data['fund'])} vs {bench['display_name']}"
                         f" · ex-ante {RISK_ESTIMATORS[estimator]} · ex-post {weights} · {period}"}
 
@@ -1265,9 +1268,11 @@ def risk_te_ante_post(ctx: Context, params: dict) -> dict:
        params=_ANTE_AND_POST_PARAMS)
 def risk_beta_ante_post(ctx: Context, params: dict) -> dict:
     both = _ante_and_post(ctx, params, "beta", "Beta", benchmarks.rolling_beta, 1)
+    # A solid rule: dotted and gray it was a second ex-ante line, and the
+    # ex-ante beta runs right along it.
     return {"kind": "chart", "subtitle": both["subtitle"], "traces": both["traces"],
             "y_title": "Beta to the benchmark",
-            "rules": [{"axis": "y", "at": 1.0, "label": "beta 1", "strong": False}],
+            "rules": [{"axis": "y", "at": 1.0, "label": "beta 1", "strong": True}],
             **_note(both["said"])}
 
 

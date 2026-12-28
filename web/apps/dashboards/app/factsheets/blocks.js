@@ -15,7 +15,7 @@ import dynamic from 'next/dynamic';
 import { benchmarkInk, colorOf, GRAY_HEX } from '../../lib/spp';
 import { endLabels, labelValue } from '../../lib/endLabels';
 import { sharedBins } from '../../lib/histogram';
-import { chartTheme } from '../../lib/theme';
+import { chartTheme, useThemeVersion } from '../../lib/theme';
 
 const PlotlyChart = dynamic(() => import('../../components/PlotlyChart'), { ssr: false });
 
@@ -27,6 +27,8 @@ const SCREEN_EXTRA = ['#E83224', '#4C8DF6', '#E0A030', '#2DD4A0'];
 const BAR_INK = { screen: '#5B8CFF', paper: '#3b6fb6' };
 // The limits of a tracking error: amber, a color no AFP has.
 const LIMIT_INK = { screen: '#E0A030', paper: '#b07a1c' };
+// On paper, a model's estimate beside the realized line: dark gray.
+const ESTIMATE_INK = '#4d4d4d';
 // The longest asset name written whole next to its bar.
 const BAR_LABEL = { wide: 30, compact: 18 };
 // On paper a line that is not an AFP (a benchmark) goes dark: the AFPs keep
@@ -68,6 +70,10 @@ export function plotOf(block, { cfg, paper = false, plotPx = 0, compact = false,
     // measured against a reference (an alpha against an AFP) says whose
     // color it takes in `color_of`.
     if (tr.benchmark) return benchmarkInk(paper);
+    // An estimate drawn next to what was realized (ex-ante by ex-post): a
+    // neutral gray, of no AFP - dark on paper, the theme's gray on screen,
+    // where a dark one would sink into the dark background.
+    if (tr.estimate) return paper ? ESTIMATE_INK : t.muted;
     const c = colorOf(cfg, afpName(tr.color_of || tr.name), true);
     if (c !== GRAY_HEX) return c;
     if (tr.house) {
@@ -210,6 +216,9 @@ function Table({ block }) {
 }
 
 export function BlockView({ block, cfg, height = 'normal', width = 'full' }) {
+  // A chart takes inks from the theme (the estimate's gray, the reference
+  // rules): drawn again when the theme changes, or they keep the old one's.
+  useThemeVersion();
   if (block.kind === 'heading') return <h2 className="fs-heading">{block.text}</h2>;
   let body = null;
   if (block.kind === 'error') body = <p className="fs-error">{block.error}</p>;

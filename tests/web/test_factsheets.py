@@ -685,15 +685,20 @@ def test_ex_ante_and_ex_post_share_a_chart(risk_desk, monkeypatch):
         {"key": "risk.te_ante_post", "params": {"ex_post_of": "all", "limits": "hide"}})
 
     assert [(t["name"], t["short"], t.get("dash")) for t in te["traces"]] == [
-        ("Ex-ante · Fondo 3", "Ex-ante", "dash"), ("Ex-post · HOUSE F3", "Ex-post", None)]
+        ("Ex-ante · Fondo 3", "Ex-ante", "dot"), ("Ex-post · HOUSE F3", "Ex-post", None)]
     assert te["traces"][0]["y"] == pytest.approx([2.1, 2.0]) and te["traces"][1]["y"] == pytest.approx([5.0, 6.0])
-    assert {t["color_of"] for t in te["traces"]} == {"HOUSE"}                # one fund, one color
+    # The estimate is a neutral, dotted line of normal weight; the color and
+    # the weight of the house stay with what its returns realized.
+    ante, post = te["traces"]
+    assert ante["estimate"] is True and ante["house"] is False and "color_of" not in ante
+    assert post["house"] is True and post["color_of"] == "HOUSE" and "estimate" not in post
+    assert "Ex-ante (gray, dotted)" in te["note"]
     assert [r["at"] for r in te["rules"]] == [40.0, 50.0] and "not drawn" not in te["note"]
     assert te["subtitle"] == ("Fondo 3 vs Index · ex-ante Equal weights · 3 years · "
                               "ex-post 60-day window · YTD")
 
     assert beta["traces"][0]["y"] == [0.9, 0.95] and beta["traces"][1]["y"] == [1.1]
-    assert [r["label"] for r in beta["rules"]] == ["beta 1"] and "y_suffix" not in beta
+    assert [(r["label"], r["strong"]) for r in beta["rules"]] == [("beta 1", True)] and "y_suffix" not in beta
     assert "ex-post EWMA" in beta["subtitle"]
 
     assert [t["short"] for t in every["traces"]] == ["Ex-ante", "OTH", "HOU"] and every["rules"] == []

@@ -32,6 +32,7 @@ from psycopg.rows import tuple_row
 
 from src.db.connection import get_connection
 from src.pipelines.analytics.benchmark import definitions as bench_defs
+from src.pipelines.analytics.benchmark import index_calendar
 from src.pipelines.prices.sbs.valor_cuota import afps
 
 logger = logging.getLogger(__name__)
@@ -505,6 +506,10 @@ def series(fund: int, requested_afps: list[str] | None, metric: str,
             # do not show for it.
             if not long.empty and not long_b.empty:
                 long_b = long_b[long_b["date"] <= long["date"].max()]
+            # And on the index calendar only: a level stored off it is not
+            # a close (index_calendar).
+            if not long_b.empty:
+                long_b = long_b[long_b["date"].map(index_calendar.is_index_date)]
             bench_points: dict[int, list] = {}
             if not long_b.empty:
                 long_b = long_b.sort_values("date")
@@ -668,7 +673,8 @@ def _levels_at_or_before(conn, series_ids: list[int], dates) -> dict[int, dict]:
     {series_id: {date: level}} with the last level AT OR BEFORE each date.
     A benchmark quotes on its constituents' calendar, which need not be
     the SPP grid: a day the index did not print must not read as a
-    missing index.
+    missing index. A level stored off the index calendar is not a close
+    and is never the one read (index_calendar).
     """
     wanted = sorted({d for d in dates if d is not None})
     out: dict[int, dict] = {sid: {} for sid in series_ids}
@@ -683,9 +689,10 @@ def _levels_at_or_before(conn, series_ids: list[int], dates) -> dict[int, dict]:
         LEFT JOIN LATERAL (
             SELECT price FROM fact_prices f
             WHERE f.series_id = s.series_id AND f.date <= d.day
+              AND NOT {off}
             ORDER BY f.date DESC LIMIT 1
         ) l ON TRUE
-        """, (list(series_ids), wanted))
+        """.format(off=index_calendar.off_calendar_sql("f.date")), (list(series_ids), wanted))
     for sid, day, price in cur.fetchall():
         if price is not None:
             out[sid][day] = float(price)

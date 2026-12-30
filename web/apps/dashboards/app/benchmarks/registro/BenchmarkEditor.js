@@ -490,7 +490,10 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
       loadList();
       setSaveEcho(t.error
         ? { ok: false, text: `The rebuild failed and the previous series is intact: ${t.error}` }
-        : { ok: true, text: `${label} rebuilt from its versions.` });
+        : { ok: true, text: `${label} rebuilt from its versions.`
+          + (t.result?.off_calendar_removed
+            ? ` ${nInt(t.result.off_calendar_removed)} level(s) dated on a weekend, 1 January or 25 December were removed: the index has a level on the unit value's closes only.`
+            : '') });
     }));
   };
 

@@ -28,7 +28,7 @@ import { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { apiGet } from '../../lib/api';
 import {
-  WINDOWS, alphaOf, benchmarkInk, colorOf, shortAfp, shortBenchmark, periodWindow, windowStart, fDate, fTime, fmtReturn, grayLine, nInt, sign,
+  WINDOWS, alphaOf, benchmarkInk, colorOf, shortAfp, shortBenchmark, periodWindow, fDate, fTime, fmtReturn, grayLine, nInt, sign,
   shownValue,
 } from '../../lib/spp';
 import DataDownload from '../../components/DataDownload';
@@ -53,7 +53,13 @@ const ROLLING_MAX = 2520;
 const WEIGHTS = [['Equal weights', 'equal'], ['EWMA 0.94', 'ewma']];
 const EWMA_TEXT = 'Each day weighs 0.94 times the next one (a half-life of 11.2 days), so the last weeks '
   + 'count the most and there is no window to choose. A line starts once it has 60 daily returns.';
-const RETURN_WINDOWS = [['MTD', 'mtd'], ['YTD', 'ytd'], ['FY', 'fy'], ['1Y', 1], ['3Y', 3], ['5Y', 5]];
+// The Performance panel prints the index's own row of the windows table,
+// by the table's keys. It used to work the returns out here, from the
+// index's level series and the calendar start of each window (31/10 for
+// the fiscal year), while the table reads the level at the unit value's
+// last close before the period (30/10): with a level stored in between the
+// two gave different figures for one window. One calculation, the API's.
+const RETURN_WINDOWS = [['MTD', 'mtd'], ['YTD', 'ytd'], ['FY', 'fy'], ['1Y', 'm12'], ['3Y', 'a3'], ['5Y', 'a5']];
 // One color per constituent, in the order of the table; the index keeps
 // its black. Past the last one they come round again.
 const PART_COLORS = ['#5B8CFF', '#2DD4A0', '#F5A623', '#F06580', '#A78BFA', '#22B8CF', '#C9A84C',
@@ -83,16 +89,6 @@ const fundOf = (procode) => {
   const m = /_F(\d)$/.exec(procode || '');
   return m ? Number(m[1]) : null;
 };
-
-// Return of a [date, value] series over a window ending at its last point:
-// the base is the last point at or before the window's calendar start.
-function windowReturn(points, w) {
-  if (!points?.length) return null;
-  const last = points[points.length - 1];
-  const start = windowStart(w, { to: last[0] }, null);
-  const base = [...points].reverse().find((p) => p[0] <= start);
-  return base && base[1] ? last[1] / base[1] - 1 : null;
-}
 
 // A window typed in a chart's corner: the text as typed, whether it is a
 // whole number in range, and the window it settles on a moment later (so
@@ -233,6 +229,9 @@ export default function BenchmarksPanelPage() {
     return at ? at[0] : ownAsOf;
   }, [tableControl, ownAsOf, levels]);
   const readEarlier = !!asOf && !!ownAsOf && asOf < ownAsOf;
+  // The index's row of the windows table: what the Performance panel prints.
+  const indexRow = win?.procode === selected
+    ? (win.rows || []).find((r) => r.kind === 'benchmark') || null : null;
   const upTo = useMemo(() => (levels || []).filter((p) => !asOf || p[0] <= asOf), [levels, asOf]);
   const range = useMemo(() => periodWindow(period, asOf,
     { customFrom: dash?.customFrom, customTo: dash?.customTo }),
@@ -617,11 +616,11 @@ export default function BenchmarksPanelPage() {
 
         <div className="panel">
           <div className="panel-title">Performance</div>
-          <p className="page-sub">At the {controlDate ? 'control date' : 'last computed level'}{asOf ? ` (${fDate(asOf)})` : ''}; each window
-            starts at the last close before its start.</p>
+          <p className="page-sub">At the {controlDate ? 'control date' : 'last computed level'}{asOf ? ` (${fDate(asOf)})` : ''}; the
+            index's figures of the windows table below, 3Y and 5Y annualized.</p>
           <table className="spp-report"><tbody>
             {RETURN_WINDOWS.map(([label, w]) => {
-              const r = windowReturn(upTo, w);
+              const r = indexRow ? indexRow.values?.[w] ?? null : null;
               return (
                 <tr key={label}><td>{label}</td>
                   <td className={`num ${r == null ? 'dim' : sign(shownValue(r, 'pct'))}`}>{fmtReturn(r, 'pct')}</td></tr>

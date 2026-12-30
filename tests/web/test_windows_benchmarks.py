@@ -237,3 +237,25 @@ def test_the_benchmark_control_date_is_the_asked_day_capped_at_the_index(conn):
     assert _control(conn, bench["series_id"], grid) == d2          # the index stops at d3
     assert _control(conn, bench["series_id"], grid, str(d4)) == d2
     assert _control(conn, bench["series_id"], grid, d1) == d1
+
+
+@needs_db
+def test_a_level_stored_off_the_index_calendar_is_never_read(conn):
+    # What a build from before the calendar left: a close on Saturday 31/10,
+    # after the fund's last one of the fiscal year. The fiscal year of the
+    # index starts from Friday's level in every reader, as the fund's does.
+    from web.api.services import benchmarks as svc
+    from web.api.services.spp import _levels_at_or_before
+    fri, sat, mon = dt.date(2026, 10, 30), dt.date(2026, 10, 31), dt.date(2026, 11, 2)
+    bench = definitions.ensure_benchmark(conn, "TEST_OFF_CAL", "Off the calendar")
+    _levels(conn, bench["series_id"], {fri: 100.0, sat: 101.0, mon: 102.0})
+    sid = bench["series_id"]
+
+    assert _levels_at_or_before(conn, [sid], [fri, sat, mon])[sid] == {fri: 100.0, sat: 100.0, mon: 102.0}
+    assert svc._own_dates(conn, sid) == [fri, mon]
+    summary = svc._summary(conn, definitions.benchmark_by_procode(conn, "TEST_OFF_CAL"))
+    assert (summary["points"], summary["from"], summary["to"]) == (2, str(fri), str(mon))
+    # A Saturday that is the last stored level does not move the control date.
+    cur = conn.cursor()
+    cur.execute("DELETE FROM fact_prices WHERE series_id = %s AND date = %s", (sid, mon))
+    assert svc._control(conn, sid, [fri, mon]) == fri

@@ -19,7 +19,7 @@ import psycopg
 from src.db import onboard
 from src.db.connection import get_connection
 from src.db.queries import get_entity_id
-from src.pipelines.analytics.benchmark import definitions, removal
+from src.pipelines.analytics.benchmark import definitions, index_calendar, removal
 from src.pipelines.analytics.benchmark import materialize as materialize_module
 from src.pipelines.analytics.benchmark.materialize import SOURCE_MODEL, materialize
 from src.pipelines.prices.sbs.valor_cuota import afps
@@ -27,6 +27,13 @@ from web.api.services import spp
 from web.api.services.spp import read as read_book, recent_cut
 
 logger = logging.getLogger(__name__)
+
+
+# An index is read on its calendar (index_calendar): a level stored off it -
+# written by a build from before the calendar, or by a process still running
+# that code - is not a close, and no screen counts it as one while it waits
+# for the rebuild that removes it.
+ON_CALENDAR = f"NOT {index_calendar.off_calendar_sql('date')}"
 
 
 def _fund_of(procode) -> int | None:
@@ -46,7 +53,7 @@ def _summary(conn, bench: dict) -> dict:
     if bench["series_id"] is not None:
         cur.execute(
             "SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last "
-            "FROM fact_prices WHERE series_id = %s", (bench["series_id"],))
+            f"FROM fact_prices WHERE series_id = %s AND {ON_CALENDAR}", (bench["series_id"],))
         row = cur.fetchone()
         points, first, last = row["n"], row["first"], row["last"]
         if last is not None:
@@ -352,7 +359,7 @@ def levels(procode: str, date_from=None, date_to=None) -> pd.DataFrame:
         bench = definitions.benchmark_by_procode(conn, procode)
         if bench is None or bench["series_id"] is None:
             return pd.DataFrame(columns=["date", "level"])
-        sql = "SELECT date, price AS level FROM fact_prices WHERE series_id = %s"
+        sql = f"SELECT date, price AS level FROM fact_prices WHERE series_id = %s AND {ON_CALENDAR}"
         params: list = [bench["series_id"]]
         if date_from:
             sql += " AND date >= %s::date"
@@ -476,7 +483,8 @@ COVERAGE_LOOKBACK_DAYS = 15
 
 def _own_dates(conn, series_id: int) -> list:
     cur = conn.cursor()
-    cur.execute("SELECT date FROM fact_prices WHERE series_id = %s ORDER BY date", (series_id,))
+    cur.execute(f"SELECT date FROM fact_prices WHERE series_id = %s AND {ON_CALENDAR} ORDER BY date",
+                (series_id,))
     return [r["date"] for r in cur.fetchall()]
 
 
@@ -562,7 +570,8 @@ def _control(conn, series_id: int, dates: list, day=None):
     if asked is None:
         return None
     cur = conn.cursor()
-    cur.execute("SELECT MAX(date) AS last FROM fact_prices WHERE series_id = %s", (series_id,))
+    cur.execute(f"SELECT MAX(date) AS last FROM fact_prices WHERE series_id = %s AND {ON_CALENDAR}",
+                (series_id,))
     last = cur.fetchone()["last"]
     return (spp._control_date(dates, min(asked, last)) if last else None) or asked
 
@@ -1134,7 +1143,7 @@ def constituents_panel(procode: str, date_from=None, date_to=None) -> dict | Non
         if bench["series_id"] is None:
             return out
         cur = conn.cursor()
-        sql = "SELECT date, price FROM fact_prices WHERE series_id = %s"
+        sql = f"SELECT date, price FROM fact_prices WHERE series_id = %s AND {ON_CALENDAR}"
         params: list = [bench["series_id"]]
         if date_from:
             sql += " AND date >= %s::date"

@@ -36,7 +36,7 @@ def load_dim_security_equity(conn, df: pd.DataFrame) -> None:
                 security_id, sector
             ) VALUES (%s, %s)
             ON CONFLICT (security_id) DO UPDATE SET
-                sector = COALESCE(excluded.sector, sector),
+                sector = COALESCE(EXCLUDED.sector, dim_security_equity.sector),
                 updated_at = NOW()
             """,
             (

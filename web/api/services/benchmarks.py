@@ -1354,8 +1354,11 @@ def preview(payload: dict) -> dict:
         {"label": leg["label"], "weight": w / total, "prices": leg["converted"],
          "factors": factors[leg["series_id"]], "series_id": leg["series_id"]}
         for leg, w in zip(legs, weights)]}
+    # On the index calendar, as the stored series will be.
+    period["from"] = materialize_module.index_start(start, period["constituents"])
     try:
-        chained = materialize_module.chain(materialize_module.expand_fixed_weights([period]))
+        chained = materialize_module.chain(
+            materialize_module.expand_fixed_weights([period], calendar=True), calendar=True)
     except ValueError as exc:
         out["problem"] = str(exc)
         return out

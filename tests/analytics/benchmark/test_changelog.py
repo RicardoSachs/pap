@@ -390,3 +390,84 @@ def test_heuristic_is_refused_before_writing(conn, two_versions):
     cur.execute("SELECT COUNT(*) AS n FROM fact_prices WHERE series_id = %s",
                 (f["bench"]["series_id"],))
     assert cur.fetchone()["n"] == 0
+
+
+# ---- The index calendar, stored ---------------------------------------------
+# A level on every index date (Monday to Friday, except 1 January and 25
+# December) and on no other; the rows an earlier build left off it go.
+
+FRI, SAT, SUN, MON = (dt.date(2026, 10, 30), dt.date(2026, 10, 31),
+                      dt.date(2026, 11, 1), dt.date(2026, 11, 2))
+
+
+@pytest.fixture
+def month_end(conn):
+    """TEST_CAL: one series with a month-end price dated on the Saturday,
+    declared from that Saturday, rebalanced monthly (1 November: a Sunday)."""
+    a = _priced_series(conn, "TEST_CAL_A", {FRI: 10, SAT: 11, MON: 12})
+    bench = definitions.ensure_benchmark(conn, "TEST_CAL", "On the calendar")
+    definitions.add_version(
+        conn, bench["portfolio_id"], effective_from=SAT, method="fixed_weights",
+        rebalance_frequency="monthly", change_type="initial", reason="Launch",
+        constituents=[{"label": "A", "series_id": a["series_id"], "weight": 100}])
+    return {"bench": bench, "a": a}
+
+
+def _stored_dates(conn, bench):
+    cur = conn.cursor()
+    out = {}
+    for name, sql, key in (
+            ("levels", "SELECT date FROM fact_prices WHERE series_id = %s", bench["series_id"]),
+            ("valuation", "SELECT date FROM fact_portfolio_valuation WHERE portfolio_id = %s",
+             bench["portfolio_id"]),
+            ("holdings", "SELECT DISTINCT date FROM fact_positions_model WHERE portfolio_id = %s",
+             bench["portfolio_id"])):
+        cur.execute(sql + " ORDER BY date", (key,))
+        out[name] = [r["date"] for r in cur.fetchall()]
+    return out
+
+
+def test_levels_are_stored_on_index_dates_only(conn, month_end):
+    bench = month_end["bench"]
+    summary = materialize(conn, bench["portfolio_id"])
+    # Declared from the Saturday: base 100 at Friday's close, and the
+    # Saturday price is Monday's until Monday quotes its own.
+    assert (summary["from"], summary["to"], summary["dates"]) == (FRI, MON, 2)
+    assert summary["level"] == pytest.approx(120.0) and summary["off_calendar_removed"] == 0
+    assert _stored_dates(conn, bench) == {
+        "levels": [FRI, MON], "valuation": [FRI, MON], "holdings": [FRI, MON]}
+    # The Saturday price opens no level: the index is not behind for lacking it.
+    cur = conn.cursor()
+    cur.execute("DELETE FROM fact_prices WHERE series_id = %s AND date = %s",
+                (month_end["a"]["series_id"], MON))
+    assert definitions.prices_through(conn, bench["portfolio_id"]) == FRI
+
+
+def test_a_rebuild_removes_the_levels_an_earlier_build_left_off_the_calendar(conn, month_end):
+    bench = month_end["bench"]
+    pid, sid = bench["portfolio_id"], bench["series_id"]
+    materialize(conn, pid)
+    cur = conn.cursor()
+    cur.execute("SELECT entity_id, version_id FROM fact_positions_model WHERE portfolio_id = %s LIMIT 1",
+                (pid,))
+    held = cur.fetchone()
+    # What a build before the calendar stored: a close on the Saturday and
+    # on the Sunday of the rebalance.
+    for day in (SAT, SUN):
+        cur.execute("INSERT INTO fact_prices (series_id, date, price, source) VALUES (%s, %s, 110, %s)",
+                    (sid, day, SOURCE_MODEL))
+        cur.execute("INSERT INTO fact_portfolio_valuation (portfolio_id, date, source, valor_cuota, "
+                    "valor_cartera) VALUES (%s, %s, %s, 110, 110)", (pid, day, SOURCE_MODEL))
+        cur.execute("INSERT INTO fact_positions_model (portfolio_id, date, entity_id, version_id, source, "
+                    "units, price, market_value_pen, weight) VALUES (%s, %s, %s, %s, %s, 10, 11, 110, 1)",
+                    (pid, day, held["entity_id"], held["version_id"], SOURCE_MODEL))
+    assert _stored_dates(conn, bench)["levels"] == [FRI, SAT, SUN, MON]
+
+    summary = materialize(conn, pid)
+    assert summary["off_calendar_removed"] == 2 and summary["levels_written"] == 0
+    assert _stored_dates(conn, bench) == {
+        "levels": [FRI, MON], "valuation": [FRI, MON], "holdings": [FRI, MON]}
+    # The constituent keeps its own Saturday price: only the index's rows go.
+    cur.execute("SELECT COUNT(*) AS n FROM fact_prices WHERE series_id = %s AND date = %s",
+                (month_end["a"]["series_id"], SAT))
+    assert cur.fetchone()["n"] == 1

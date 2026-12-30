@@ -45,6 +45,7 @@ import datetime as dt
 import logging
 
 from src.db.queries import get_or_create_entity_id
+from src.pipelines.analytics.benchmark import index_calendar
 
 logger = logging.getLogger(__name__)
 
@@ -567,13 +568,15 @@ def benchmarks_using(conn, sources) -> list[dict]:
 
 
 def prices_through(conn, portfolio_id: int):
-    """The last date a constituent of the basket in force has a price on:
-    where the index ends when it is rebuilt now. None without prices. The
-    conversion legs do not count: they are carried onto the constituents'
-    dates and open none of their own."""
+    """The last index date a constituent of the basket in force has a
+    price on: where the index ends when it is rebuilt now. None without
+    prices. The conversion legs do not count: they are carried onto the
+    constituents' dates and open none of their own. Neither does a price
+    dated off the index calendar (index_calendar): it opens no level, so
+    an index is not behind its prices for lacking that date."""
     cur = conn.cursor()
     cur.execute(
-        """
+        f"""
         SELECT MAX(p.date) AS last
         FROM benchmark_constituent c
         JOIN fact_prices p ON p.series_id = c.series_id
@@ -581,6 +584,7 @@ def prices_through(conn, portfolio_id: int):
             SELECT version_id FROM dim_benchmark_version
             WHERE portfolio_id = %s
             ORDER BY effective_from DESC, version_id DESC LIMIT 1)
+          AND NOT {index_calendar.off_calendar_sql("p.date")}
         """,
         (portfolio_id,))
     return cur.fetchone()["last"]

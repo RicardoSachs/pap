@@ -34,6 +34,12 @@
 #     Stored units are share counts and stored prices are market prices,
 #     and no row depends on a dividend that has not happened yet. A
 #     constituent without factors (indices, SPP NAVs) behaves as before.
+#   - THE INDEX CALENDAR (index_calendar.py): a level exists on the days
+#     the unit value has a close - Monday to Friday, except 1 January
+#     and 25 December - and on no other. A constituent's price dated off
+#     the calendar is carried to the next index date; a version or a
+#     rebalance that falls off it is struck on the close before (on the
+#     next one when the basket has no prices by then).
 #   - Holdings on a date are END-OF-DAY: on a handover date they are
 #     the new basket's, struck at that day's level, which is what the
 #     next day's attribution needs. The level on the handover date is
@@ -45,7 +51,9 @@
 # constituents' prices, folds in the FX leg and writes the three
 # outputs row by row.
 #
-# Rows are never deleted. fact_positions_model keys on version_id, so
+# Rows are never deleted, with one exception: the benchmark's own rows
+# dated off the index calendar, which builds before the calendar wrote
+# and no build writes again. fact_positions_model keys on version_id, so
 # a restatement writes new rows and the old version's stay (the
 # current view picks the highest version_id per date). The level and
 # the valuation rows have no version in their key: they are the
@@ -59,7 +67,7 @@ import logging
 from bisect import bisect_left, bisect_right
 
 from src.db.queries import update_series_run_metadata
-from src.pipelines.analytics.benchmark import definitions
+from src.pipelines.analytics.benchmark import definitions, index_calendar
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +155,8 @@ def _factor_between(cum: tuple[list, list], after, upto) -> float:
     return running[hi - 1] / (running[lo - 1] if lo else 1.0)
 
 
-def chain(periods: list[dict], base: float = BASE_LEVEL) -> list[dict]:
+def chain(periods: list[dict], base: float = BASE_LEVEL,
+          calendar: bool = False) -> list[dict]:
     """
     PURE chaining of a drifting (buy-and-hold) composite index, with
     the holdings behind every level.
@@ -183,6 +192,12 @@ def chain(periods: list[dict], base: float = BASE_LEVEL) -> list[dict]:
                        'market_value', 'weight'}]}
     A handover date closes one period and opens the next at the same
     level; its row carries the NEW period's holdings (end-of-day).
+
+    With `calendar` the grid keeps the index dates only (index_calendar):
+    a quote dated off it is not a row of its own, it is the last known
+    price on the next index date. The period starts are the caller's:
+    start_on_common_dates() and expand_fixed_weights() put them on the
+    calendar when asked the same.
     """
     rows: dict = {}
     level = base
@@ -223,7 +238,8 @@ def chain(periods: list[dict], base: float = BASE_LEVEL) -> list[dict]:
         # Sliced by binary search, not scanned: a daily-rebalanced basket
         # is one period per date, and a scan per period is quadratic.
         grid = sorted({d for c in constituents
-                       for d in _window(dates_of(c), start, end)})
+                       for d in _window(dates_of(c), start, end)
+                       if not calendar or index_calendar.is_index_date(d)})
         if not grid or grid[0] != start:
             # The period must start pricing AT its effective date; the
             # holdings are struck there.
@@ -279,9 +295,10 @@ def chain(periods: list[dict], base: float = BASE_LEVEL) -> list[dict]:
     return [rows[d] for d in sorted(rows)]
 
 
-def chain_levels(periods: list[dict], base: float = BASE_LEVEL) -> list[tuple]:
+def chain_levels(periods: list[dict], base: float = BASE_LEVEL,
+                 calendar: bool = False) -> list[tuple]:
     """The level series alone: [(date, level)], see chain()."""
-    return [(r["date"], r["level"]) for r in chain(periods, base)]
+    return [(r["date"], r["level"]) for r in chain(periods, base, calendar)]
 
 
 def rebalance_dates(start, end, frequency: str) -> list:
@@ -317,11 +334,17 @@ def rebalance_dates(start, end, frequency: str) -> list:
     return out
 
 
-def expand_fixed_weights(periods: list[dict]) -> list[dict]:
+def expand_fixed_weights(periods: list[dict], calendar: bool = False) -> list[dict]:
     """
     Inserts synthetic re-strike periods for every fixed_weights period:
     the same basket from each rebalance boundary until the next
     version. Buy-and-hold periods pass through unchanged. Pure.
+
+    With `calendar` a boundary that is not an index date is struck on the
+    close before it - the 1st of a month that falls on a Sunday restores
+    the weights at Friday's close, which is what carrying Friday's prices
+    to the Sunday did, without a level dated on the Sunday - and a daily
+    basket is re-struck on the index dates only.
     """
     out = []
     for k, period in enumerate(periods):
@@ -338,9 +361,13 @@ def expand_fixed_weights(periods: list[dict]) -> list[dict]:
             # Every date a constituent quotes: a re-strike on a day with
             # no new price would restore weights that have not moved.
             boundaries = sorted({d for c in period["constituents"]
-                                 for d in c["prices"] if d > start})
+                                 for d in c["prices"] if d > start
+                                 and (not calendar or index_calendar.is_index_date(d))})
         else:
             boundaries = rebalance_dates(start, end, period["rebalance_frequency"])
+            if calendar:
+                boundaries = sorted({index_calendar.on_or_before(b) for b in boundaries})
+                boundaries = [b for b in boundaries if b > start]
         for boundary in boundaries:
             if boundary >= end:
                 break
@@ -404,16 +431,36 @@ def common_start(effective_from, constituents: list[dict]):
     return max(effective_from, max(firsts))
 
 
-def start_on_common_dates(periods: list[dict]) -> list[dict]:
+def index_start(start, constituents: list[dict]):
     """
-    Moves each period's start to common_start() and drops a period the
-    next one overtakes (its basket never had common data while it
+    The index date a basket that can first be struck on `start` is struck
+    on: `start` itself when it is one; otherwise the close before it when
+    every constituent already has a price by then (a basket declared from
+    Saturday 31/10 is struck at Friday's close, the base its fiscal year
+    is measured from), else the first index date after it. PURE.
+    """
+    if index_calendar.is_index_date(start):
+        return start
+    before = index_calendar.on_or_before(start)
+    if constituents and all(c["prices"] and min(c["prices"]) <= before for c in constituents):
+        return before
+    return index_calendar.on_or_after(start)
+
+
+def start_on_common_dates(periods: list[dict], calendar: bool = False) -> list[dict]:
+    """
+    Moves each period's start to common_start() - and, with `calendar`,
+    from there onto the index calendar (index_start) - and drops a period
+    the next one overtakes (its basket never had common data while it
     governed). 'effective_from' keeps the declared date on the period.
     PURE: periods as build_periods() makes them, before the fixed-weights
     expansion.
     """
-    moved = [{**p, "effective_from": p["from"],
-              "from": common_start(p["from"], p["constituents"])} for p in periods]
+    def start_of(p: dict):
+        start = common_start(p["from"], p["constituents"])
+        return index_start(start, p["constituents"]) if calendar else start
+
+    moved = [{**p, "effective_from": p["from"], "from": start_of(p)} for p in periods]
     kept = []
     for i, p in enumerate(moved):
         later = [q["from"] for q in moved[i + 1:]]
@@ -425,7 +472,7 @@ def start_on_common_dates(periods: list[dict]) -> list[dict]:
         if p["from"] != p["effective_from"]:
             logger.info(
                 f"version {p.get('version_id')}: declared from {p['effective_from']}, "
-                f"built from {p['from']} - the first date every constituent has a price.")
+                f"built from {p['from']} - the first index date its basket can be struck on.")
         kept.append(p)
     return kept
 
@@ -436,7 +483,7 @@ def build_periods(conn, portfolio_id: int) -> list[dict]:
     the FX leg folded into each constituent's prices, each version
     started on the first date all its constituents have data
     (start_on_common_dates) and fixed-weights versions expanded into
-    their re-strike periods.
+    their re-strike periods - every start on the index calendar.
     """
     versions = definitions.governing_versions(conn, portfolio_id)
     if not versions:
@@ -484,7 +531,8 @@ def build_periods(conn, portfolio_id: int) -> list[dict]:
             "rebalance_frequency": v["rebalance_frequency"],
             "constituents": constituents,
         })
-    return expand_fixed_weights(start_on_common_dates(periods))
+    return expand_fixed_weights(start_on_common_dates(periods, calendar=True),
+                                calendar=True)
 
 
 def opening_period(periods: list[dict], from_date) -> dict | None:
@@ -530,9 +578,15 @@ def materialize(conn, portfolio_id: int, from_date=None) -> dict:
     because the stored dates are the union of constituent dates, so
     the carried level is exactly what the old basket would mark there.
 
+    The benchmark's own rows dated off the index calendar (levels,
+    valuation, holdings) are deleted on every run: builds before the
+    calendar wrote them and none writes them again, so left in place
+    they would stay in the series as closes the fund does not have.
+
     Returns a summary: dates, levels written/unchanged, holdings rows
     written, valuation rows written, stale level dates left outside
-    the rebuilt range, first/last date, final level.
+    the rebuilt range, levels removed for being off the calendar,
+    first/last date, final level.
     """
     bench = definitions.benchmark(conn, portfolio_id)
     if bench is None:
@@ -561,7 +615,7 @@ def materialize(conn, portfolio_id: int, from_date=None) -> dict:
             f"{bench['procode']}: partial rebuild from {first['from']} anchored "
             f"at {anchor:.6f} (stored {anchor_date}).")
 
-    rows = chain(periods, base)
+    rows = chain(periods, base, calendar=True)
     if not rows:
         raise ValueError(f"{bench['procode']}: the chain produced no dates.")
 
@@ -583,6 +637,18 @@ def materialize(conn, portfolio_id: int, from_date=None) -> dict:
                 SOURCE_MODEL, float(h["units"]), float(h["price"]),
                 float(h["market_value"]), float(h["weight"])))
             holdings_written += cur.rowcount
+
+    off = index_calendar.off_calendar_sql("date")
+    cur.execute(
+        f"DELETE FROM fact_positions_model WHERE portfolio_id = %s AND source = %s AND {off}",
+        (portfolio_id, SOURCE_MODEL))
+    cur.execute(
+        f"DELETE FROM fact_portfolio_valuation WHERE portfolio_id = %s AND source = %s AND {off}",
+        (portfolio_id, SOURCE_MODEL))
+    cur.execute(
+        f"DELETE FROM fact_prices WHERE series_id = %s AND source = %s AND {off}",
+        (series_id, SOURCE_MODEL))
+    off_calendar_removed = cur.rowcount
 
     first_day, last_day = rows[0]["date"], rows[-1]["date"]
     # Stored levels the rebuild did not reach: after the last date, and
@@ -606,6 +672,7 @@ def materialize(conn, portfolio_id: int, from_date=None) -> dict:
         "levels_written": levels_written, "levels_unchanged": levels_unchanged,
         "holdings_written": holdings_written,
         "valuation_written": valuation_written, "stale_levels": stale,
+        "off_calendar_removed": off_calendar_removed,
     }
     logger.info(
         f"{bench['procode']}: {summary['dates']} dates {first_day}..{last_day}, "
@@ -613,6 +680,10 @@ def materialize(conn, portfolio_id: int, from_date=None) -> dict:
         f"{levels_unchanged} unchanged; holdings {holdings_written} written; "
         f"valuation {valuation_written} written; {stale} stale level(s) outside "
         "the rebuilt range left in place.")
+    if off_calendar_removed:
+        logger.info(
+            f"{bench['procode']}: {off_calendar_removed} stored level(s) dated off the "
+            "index calendar (weekends, 1 January, 25 December) were removed.")
     if stale:
         logger.warning(
             f"{bench['procode']}: {stale} stored level(s) fall outside "

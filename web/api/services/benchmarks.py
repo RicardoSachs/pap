@@ -1105,9 +1105,11 @@ def preview(payload: dict) -> dict:
     has a converted price, with its daily change. `rows` newest first.
 
     `rebalance`: "manual" (the weights are struck on the first date and
-    drift with prices) or "daily" (they are restored on every date, so each
-    day's change is the weighted sum of the constituents' changes) - the
-    same two the editor can save, priced by the same code.
+    drift with prices), "daily" (they are restored on every date, so each
+    day's change is the weighted sum of the constituents' changes) or
+    another frequency of fixed weights ("monthly", "quarterly", "annual":
+    restored on the first day of each) - what the editor can save, priced
+    by the same code. Anything else reads as "manual".
 
     Weights are normalized by their sum, so a half-typed basket still
     previews; `weights_ok` says whether they sum to 1 or 100 as a saved
@@ -1117,9 +1119,11 @@ def preview(payload: dict) -> dict:
     """
     wanted = payload.get("constituents") or []
     limit = int(payload.get("rows") or 30)
-    daily = payload.get("rebalance") == "daily"
+    frequency = payload.get("rebalance")
+    if frequency not in definitions.FREQUENCIES:
+        frequency = None
     out = {"constituents": [], "rows": [], "start": None, "end": None, "dates": 0,
-           "weights_ok": False, "problem": None, "rebalance": "daily" if daily else "manual"}
+           "weights_ok": False, "problem": None, "rebalance": frequency or "manual"}
     if not wanted:
         return out
 
@@ -1181,8 +1185,8 @@ def preview(payload: dict) -> dict:
     start = max(max(min(leg["converted"]) for leg in legs),
                 last - pd.Timedelta(days=PREVIEW_LOOKBACK_DAYS).to_pytimedelta())
     period = {"from": start,
-              "method": "fixed_weights" if daily else "buy_and_hold",
-              "rebalance_frequency": "daily" if daily else None,
+              "method": "fixed_weights" if frequency else "buy_and_hold",
+              "rebalance_frequency": frequency,
               "constituents": [
         {"label": leg["label"], "weight": w / total, "prices": leg["converted"],
          "factors": factors[leg["series_id"]], "series_id": leg["series_id"]}

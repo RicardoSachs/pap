@@ -14,6 +14,7 @@ import logging
 
 import numpy as np
 import pandas as pd
+import psycopg
 
 from src.db import onboard
 from src.db.connection import get_connection
@@ -208,20 +209,31 @@ def changelog(procode: str) -> list[dict]:
 
 def add_version(procode: str, payload: dict) -> int:
     """Appends one version. ValueError from the writer names the problem."""
-    with get_connection() as conn:
-        pid = _portfolio_id(conn, procode)
-        return definitions.add_version(
-            conn, pid,
-            effective_from=payload["effective_from"],
-            method=payload.get("method") or "buy_and_hold",
-            change_type=payload["change_type"],
-            reason=payload.get("reason"),
-            constituents=payload.get("constituents") or [],
-            rebalance_frequency=payload.get("rebalance_frequency"),
-            support_doc=payload.get("support_doc"),
-            recorded_by=payload.get("recorded_by"),
-            supersedes_version_id=payload.get("supersedes_version_id"),
-        )
+    try:
+        with get_connection() as conn:
+            pid = _portfolio_id(conn, procode)
+            return definitions.add_version(
+                conn, pid,
+                effective_from=payload["effective_from"],
+                method=payload.get("method") or "buy_and_hold",
+                change_type=payload["change_type"],
+                reason=payload.get("reason"),
+                constituents=payload.get("constituents") or [],
+                rebalance_frequency=payload.get("rebalance_frequency"),
+                support_doc=payload.get("support_doc"),
+                recorded_by=payload.get("recorded_by"),
+                supersedes_version_id=payload.get("supersedes_version_id"),
+            )
+    except psycopg.errors.CheckViolation as exc:
+        # The frequencies the table accepts are a CHECK widened by a schema
+        # file: a database bootstrapped before a frequency was added refuses
+        # it, and the bare error says nothing the operator can act on.
+        if "rebalance_frequency" not in (exc.diag.constraint_name or str(exc)):
+            raise
+        raise ValueError(
+            f"This database does not accept the rebalancing frequency "
+            f"'{payload.get('rebalance_frequency')}' yet: its schema is behind the code. "
+            "Apply the schema files (scripts/bootstrap_db.py) and save again.") from None
 
 
 def rebuild(procode: str) -> dict:

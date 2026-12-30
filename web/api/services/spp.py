@@ -717,31 +717,28 @@ def _benchmark_rows(conn, ref: dict, house_returns: dict) -> tuple[list, list, l
 
 def house_ranks(absolute: list[dict], house_afp: str, keys: list[str]) -> list[dict]:
     """
-    The house's place in each window, per fund, among the rows of the
-    absolute table: one more than the rows that returned more than it.
-    Two readings per fund - among the AFPs alone (benchmarks False) and
-    with the benchmarks assigned to the fund counted in (True) - so a
-    table that hides its benchmark rows ranks without them. A window the
-    house has no return for has no rank; a row without a return in a
+    The house's place in each window, per fund, among the AFPs of the
+    absolute table: one more than the AFPs that returned more than it.
+    The benchmarks assigned to the fund never compete - an index is what
+    the fund is measured against, not one more manager - so the place is
+    the same whether a table shows its benchmark rows or not. A window
+    the house has no return for has no rank; an AFP without a return in a
     window does not compete in it.
-    Each: {"fund", "benchmarks", "values": {key: rank}, "of": {key: rows
-    competing}}.
+    Each: {"fund", "values": {key: rank}, "of": {key: AFPs competing}}.
     """
     out = []
     for fund in sorted({r["fund"] for r in absolute}):
-        rows = [r for r in absolute if r["fund"] == fund]
-        own = next((r for r in rows if r["afp"] == house_afp and not r.get("benchmark")), None)
+        field = [r for r in absolute if r["fund"] == fund and not r.get("benchmark")]
+        own = next((r for r in field if r["afp"] == house_afp), None)
         if own is None:
             continue
-        for with_benchmarks in (False, True):
-            field = [r for r in rows if with_benchmarks or not r.get("benchmark")]
-            values, of = {}, {}
-            for k in keys:
-                mine = own["values"].get(k)
-                alive = [r["values"].get(k) for r in field if r["values"].get(k) is not None]
-                values[k] = None if mine is None else 1 + sum(1 for v in alive if v > mine)
-                of[k] = None if mine is None else len(alive)
-            out.append({"fund": fund, "benchmarks": with_benchmarks, "values": values, "of": of})
+        values, of = {}, {}
+        for k in keys:
+            mine = own["values"].get(k)
+            alive = [r["values"].get(k) for r in field if r["values"].get(k) is not None]
+            values[k] = None if mine is None else 1 + sum(1 for v in alive if v > mine)
+            of[k] = None if mine is None else len(alive)
+        out.append({"fund": fund, "values": values, "of": of})
     return out
 
 

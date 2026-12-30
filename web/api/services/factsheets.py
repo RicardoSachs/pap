@@ -598,9 +598,9 @@ def _line(name: str, points: list, house: bool = False, **more) -> dict:
 
 
 def _house_first(rows: list[dict], house: str) -> list[dict]:
-    """The house, then the other AFPs, then the benchmarks; each group in
-    the order it came."""
-    return sorted(rows, key=lambda r: 2 if r.get("benchmark") else (0 if r["afp"] == house else 1))
+    """The house, then the benchmarks it is measured against, then the
+    other AFPs; each group in the order it came."""
+    return sorted(rows, key=lambda r: 1 if r.get("benchmark") else (0 if r["afp"] == house else 2))
 
 
 # ---- SPP unit value ----------------------------------------------------------
@@ -620,18 +620,17 @@ def _returns_table(ctx: Context, rows: list[dict], label_of, benchmarks: bool = 
                                      2 if c[2] == "pct" else 0) for c in cols],
              "bold": r["afp"] == ctx.house} for r in rows]
     # The house's place in each window, on the returns themselves (the
-    # relative table's differences rank the same) and among the rows the
-    # table shows: with its benchmarks hidden, among the AFPs alone.
-    rank = next((r for r in spp.house_ranks(
-        [r for r in w["absolute"] if r["fund"] == ctx.fund], ctx.house, [c[0] for c in cols])
-        if r["benchmarks"] == benchmarks), None)
+    # relative table's differences rank the same) and among the AFPs
+    # alone: a benchmark is a row of the table but does not compete.
+    rank = next(iter(spp.house_ranks(
+        [r for r in w["absolute"] if r["fund"] == ctx.fund], ctx.house, [c[0] for c in cols])), None)
     note = ""
     if rank is not None:
         body.append({"cells": ["Rank"] + [
             "-" if rank["values"][c[0]] is None else str(rank["values"][c[0]]) for c in cols],
             "tones": [None] * (len(cols) + 1), "muted": True})
-        note = (f" Rank: {ctx.house}'s place in each window among the rows of the table, "
-                "1 the highest return.")
+        note = (f" Rank: {ctx.house}'s place in each window among the AFPs, "
+                "1 the highest return; the benchmarks do not count.")
     return {
         "kind": "table",
         # The shade goes down the three windows the desk is measured on,

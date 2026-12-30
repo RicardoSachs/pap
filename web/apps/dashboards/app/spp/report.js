@@ -149,11 +149,11 @@ export async function generateReport({ cfg, windows }) {
   const body = [];
   const meta = [];
   funds.forEach((f) => {
-    // As on screen: the AFPs house first, then the fund's benchmarks (an
-    // index is in no AFP order and would otherwise sort above the house).
+    // As on screen: the house, right under it the fund's benchmarks, then
+    // the other AFPs in their order.
+    const group = (r) => (r.benchmark ? 1 : r.afp === house ? 0 : 2);
     const rows = (windows.relative || []).filter((r) => r.fund === f)
-      .sort((a, b) => ((a.benchmark ? 1 : 0) - (b.benchmark ? 1 : 0))
-        || (order.indexOf(a.afp) - order.indexOf(b.afp)));
+      .sort((a, b) => (group(a) - group(b)) || (order.indexOf(a.afp) - order.indexOf(b.afp)));
     // The house's place in each window closes the block, in gray.
     const rank = (windows.ranks || []).find((x) => x.fund === f);
     rows.forEach((r, i) => {
@@ -210,7 +210,7 @@ export async function generateReport({ cfg, windows }) {
   // Split to the page width: in one piece it ran off the right edge.
   const note = doc.splitTextToSize(latin1(
     'Newest on the left. Up to months in basis points; YTD, FY and last year in percent.'
-    + ` The gray row is ${house}'s place in each window among the rows of its block, 1 the highest return.`),
+    + ` The gray row is ${house}'s place in each window among the AFPs of its block (a benchmark does not count), 1 the highest return.`),
   W - 2 * M);
   doc.text(note, M, doc.lastAutoTable.finalY + 6);
 

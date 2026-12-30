@@ -43,7 +43,7 @@ def test_window_returns_from_the_levels_at_the_reference_dates():
     assert r["d2"] is None and r["m6"] is None and r["a10"] is None
 
 
-def test_the_house_is_ranked_per_window_with_and_without_its_benchmarks():
+def test_the_house_is_ranked_per_window_among_the_afps_alone():
     absolute = [
         {"afp": "A", "fund": 2, "values": {"mtd": 0.03, "m6": 0.10, "ytd": None, "level": 9.0}},
         {"afp": "HOUSE", "fund": 2, "values": {"mtd": 0.02, "m6": 0.10, "ytd": None, "level": 8.0}},
@@ -54,17 +54,17 @@ def test_the_house_is_ranked_per_window_with_and_without_its_benchmarks():
         {"afp": "HOUSE", "fund": 1, "values": {"mtd": 0.01, "m6": 0.02, "ytd": 0.03}},
     ]
     ranks = house_ranks(absolute, "HOUSE", ["mtd", "m6", "ytd"])
-    assert [(r["fund"], r["benchmarks"]) for r in ranks] == [(1, False), (1, True), (2, False), (2, True)]
-    alone, with_index = ranks[2], ranks[3]
-    # One more than the rows that returned more: a tie shares the place, a
-    # row without a return does not compete, and no return means no rank.
-    assert alone["values"] == {"mtd": 2, "m6": 1, "ytd": None}
-    assert alone["of"] == {"mtd": 3, "m6": 2, "ytd": None}
-    assert with_index["values"] == {"mtd": 3, "m6": 1, "ytd": None}
-    assert with_index["of"] == {"mtd": 4, "m6": 3, "ytd": None}
-    # Alone in its fund, the house is first of one; without benchmarks the
-    # two readings are the same.
-    assert ranks[0]["values"] == ranks[1]["values"] == {"mtd": 1, "m6": 1, "ytd": 1}
+    # One reading per fund the house operates; the index that beat every
+    # AFP in the month is a row of the table, not a competitor.
+    assert [sorted(r) for r in ranks] == [["fund", "of", "values"]] * 2
+    assert [r["fund"] for r in ranks] == [1, 2]
+    # One more than the AFPs that returned more: a tie shares the place, an
+    # AFP without a return does not compete, and no return means no rank.
+    assert ranks[1]["values"] == {"mtd": 2, "m6": 1, "ytd": None}
+    assert ranks[1]["of"] == {"mtd": 3, "m6": 2, "ytd": None}
+    # Alone in its fund, the house is first of one.
+    assert ranks[0]["values"] == {"mtd": 1, "m6": 1, "ytd": 1}
+    assert ranks[0]["of"] == {"mtd": 1, "m6": 1, "ytd": 1}
     assert house_ranks(absolute, "NOBODY", ["mtd"]) == []
 
 

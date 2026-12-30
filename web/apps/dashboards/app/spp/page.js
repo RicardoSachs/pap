@@ -457,9 +457,9 @@ export default function SppPanelPage() {
   const relativeOrder = houseFirst(cfg, names);
   const hasBenchmarks = (win?.absolute || []).some((r) => r.benchmark);
   const visibleRows = (rows) => (rows || []).filter((r) => showBench || !r.benchmark);
-  // The house's place in each window, among the rows on screen: the API
-  // sends it with and without the benchmarks counted in.
-  const visibleRanks = (win?.ranks || []).filter((r) => r.benchmarks === showBench);
+  // The house's place in each window among the AFPs: the benchmarks never
+  // compete, so it is the same with their rows shown or hidden.
+  const visibleRanks = win?.ranks || [];
 
   function WindowsTable({ cols, rows, withUnit, order, ranks }) {
     // One block per FUND and inside it one row per AFP: the desk's question
@@ -493,18 +493,19 @@ export default function SppPanelPage() {
             {cols.map((c) => <th key={c[0]} className={breakClass(c[0]).trim() || undefined}>{c[1]}</th>)}</tr></thead>
           <tbody>
             {funds.map((f) => {
-              // AFPs in the house-first order, then the fund's benchmarks in
-              // the order the API lists them.
+              // The house, right under it the fund's benchmarks (in the order
+              // the API lists them), then the other AFPs in their order.
+              const group = (r) => (r.benchmark ? 1 : r.afp === house ? 0 : 2);
               const ofFund = rows.filter((r) => r.fund === f)
-                .sort((x, y) => ((x.benchmark ? 1 : 0) - (y.benchmark ? 1 : 0))
+                .sort((x, y) => (group(x) - group(y))
                   || (afpOrder.indexOf(x.afp) - afpOrder.indexOf(y.afp)));
               // One gray row closes the block: the house's place in each
-              // window among the rows above it.
+              // window among the AFPs above it (a benchmark does not compete).
               const rank = (ranks || []).find((x) => x.fund === f);
               const rankRow = rank && (
                 <tr key={`f${f}-rank`} className="spp-rank-row">
                   <td className="spp-afp"
-                    title={`${house}'s place in each window among the rows of this block, 1 the highest return`}>
+                    title={`${house}'s place in each window among the AFPs of this block (benchmarks do not count), 1 the highest return`}>
                     Rank</td>
                   {cols.map((c) => {
                     const place = rank.values[c[0]];
@@ -833,8 +834,8 @@ export default function SppPanelPage() {
               <p className="page-sub">Newest on the left. Up to 6M in basis points; from YTD on in
                 percent. Trailing windows count back from the control date. FY is the fiscal year,
                 31/10 to 31/10. The daily columns are that day's move, not cumulative. The gray
-                row is {house}'s place in each window among the rows of its block, 1 the highest
-                return.</p>
+                row is {house}'s place in each window among the AFPs of its block, 1 the highest
+                return; a benchmark does not count.</p>
             </details>
             {/* The same returns as charts: a grid per reading, the funds
                 down and YTD, 3Y, 5Y, 10Y across. */}

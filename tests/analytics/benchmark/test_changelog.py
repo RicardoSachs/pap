@@ -179,6 +179,38 @@ def test_append_only_refusals_that_need_rows(conn, two_versions):
     assert definitions.versions(conn, other["portfolio_id"]) == []
 
 
+def test_a_divisor_is_refused_once_a_tracking_error_history_is_stored(conn, two_versions):
+    """The ex-ante model stops on a conversion with a divisor: a version
+    that brings one would break the scheduled run that extends the history."""
+    f = two_versions
+    pid = f["bench"]["portfolio_id"]
+    basket = [{"label": "A", "series_id": f["a"]["series_id"], "weight": 100,
+               "fx_divisor_series_id": f["b"]["series_id"]}]
+    header = dict(effective_from=D4, method="buy_and_hold", change_type="rebalance",
+                  reason="Quoted the other way")
+
+    # Never measured against: the divisor is the operator's to use.
+    other = definitions.ensure_benchmark(conn, "TEST_FREE", "Never measured")
+    definitions.add_version(conn, other["portfolio_id"], **{**header, "change_type": "initial"},
+                            constituents=basket)
+
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO dim_portfolio (procode, source, display_name, portfolio_type, base_currency, status) "
+        "VALUES ('TEST_TE_FUND', 'fms', 'A fund', 'own_account', 'PEN', 'active') RETURNING portfolio_id")
+    cur.execute(
+        "INSERT INTO fact_tracking_error (portfolio_id, benchmark_portfolio_id, date, "
+        "window_days, te, te_zero_vol) VALUES (%s, %s, %s, 250, 0.01, 0.01)",
+        (cur.fetchone()["portfolio_id"], pid, D3))
+    with pytest.raises(ValueError, match="stored tracking error history.*'A'"):
+        definitions.add_version(conn, pid, **header, constituents=basket)
+    assert len(definitions.versions(conn, pid)) == 2                     # nothing was written
+    # The same basket converted with a multiplier goes through.
+    definitions.add_version(conn, pid, **header, constituents=[
+        {"label": "A", "series_id": f["a"]["series_id"], "weight": 100,
+         "fx_series_id": f["b"]["series_id"]}])
+
+
 def test_materialize_writes_levels_valuation_and_versioned_holdings(conn, two_versions):
     f = two_versions
     pid = f["bench"]["portfolio_id"]

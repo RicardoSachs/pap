@@ -342,7 +342,12 @@ def add_version(conn, portfolio_id: int, *, effective_from, method: str,
     must exist and none may be the benchmark's own level series (an
     index that holds itself recomposes on every rebuild, drifting a
     little further each time with nothing to notice); the superseded
-    version, when named, must belong to the same benchmark.
+    version, when named, must belong to the same benchmark; and a
+    conversion with a divisor is refused once the benchmark has a stored
+    tracking error history - the ex-ante model prices a leg with one FX
+    series whose return is added and stops on a divisor
+    (tracking_error/data.py), so the scheduled run that extends the
+    history would fail on it every day.
     """
     bench = benchmark(conn, portfolio_id)
     if bench is None:
@@ -366,6 +371,17 @@ def add_version(conn, portfolio_id: int, *, effective_from, method: str,
                 f"of {bench['procode']}.")
 
     cur = conn.cursor()
+    divided = [c["label"] for c in v["constituents"] if c["fx_divisor_series_id"] is not None]
+    if divided:
+        cur.execute(
+            "SELECT 1 FROM fact_tracking_error WHERE benchmark_portfolio_id = %s LIMIT 1",
+            (portfolio_id,))
+        if cur.fetchone() is not None:
+            raise ValueError(
+                f"{bench['procode']} has a stored tracking error history, and the tracking "
+                f"error does not model a conversion that divides ('{divided[0]}'): with this "
+                "version the scheduled run could not extend it. Convert with a series quoted "
+                "the other way, as a multiplier.")
     own = bench["series_id"]
     for c in v["constituents"]:
         legs = [(c["series_id"], c["label"])]

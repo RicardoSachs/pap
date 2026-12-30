@@ -119,7 +119,7 @@ def test_a_frequency_the_database_does_not_accept_yet_says_what_to_do(monkeypatc
     monkeypatch.setattr(svc.definitions, "add_version", refused)
     payload = {"effective_from": "2026-01-05", "method": "fixed_weights",
                "rebalance_frequency": "semiannual", "change_type": "methodology"}
-    with pytest.raises(ValueError, match="'semiannual' yet.*bootstrap_db"):
+    with pytest.raises(ValueError, match="'semiannual' yet.*Crear base.bat"):
         svc.add_version("B1", payload)
 
     # Any other check is not this one's to explain.

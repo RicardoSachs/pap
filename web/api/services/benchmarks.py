@@ -233,7 +233,8 @@ def add_version(procode: str, payload: dict) -> int:
         raise ValueError(
             f"This database does not accept the rebalancing frequency "
             f"'{payload.get('rebalance_frequency')}' yet: its schema is behind the code. "
-            "Apply the schema files (scripts/bootstrap_db.py) and save again.") from None
+            "Run scripts\\Crear base.bat - it only adds what is missing and deletes nothing - "
+            "and save again.") from None
 
 
 def rebuild(procode: str) -> dict:

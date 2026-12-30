@@ -686,7 +686,7 @@ def text_note(ctx: Context, params: dict) -> dict:
 
 # ---- Render ------------------------------------------------------------------
 
-def fund_type(fund) -> int:
+def declared_fund(fund) -> int:
     """
     The fund type a sheet or a template names, if the registry declares
     it; ValueError lists the ones there are. The readers underneath fall
@@ -710,7 +710,7 @@ def render(sheet: dict) -> dict:
     fund = sheet.get("fund")
     if fund is None:
         raise ValueError("Choose the fund type of the sheet.")
-    ctx = Context(fund_type(fund), sheet.get("date") or None)
+    ctx = Context(declared_fund(fund), sheet.get("date") or None)
     out = []
     for item in sheet.get("blocks") or []:
         spec = CATALOG.get(item.get("key"))
@@ -747,7 +747,7 @@ def validate_template(payload: dict) -> dict:
         raise ValueError("The name is too long (120 characters at most).")
     fund = payload.get("fund")
     if fund is not None:
-        fund_type(fund)
+        declared_fund(fund)
     blocks = payload.get("blocks") or []
     if len(blocks) > MAX_BLOCKS:
         raise ValueError(f"A factsheet holds {MAX_BLOCKS} blocks at most.")

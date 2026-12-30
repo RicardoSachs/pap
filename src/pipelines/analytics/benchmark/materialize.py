@@ -486,6 +486,26 @@ def build_periods(conn, portfolio_id: int) -> list[dict]:
     return expand_fixed_weights(start_on_common_dates(periods))
 
 
+def opening_period(periods: list[dict], from_date) -> dict | None:
+    """
+    The period a partial rebuild from `from_date` opens with: the last one
+    BUILT at or before it. None when the date precedes every built start
+    although a version is already declared by then - that version's basket
+    had no common data yet (start_on_common_dates moved its start), so
+    nothing is stored before the chain's first date and the rebuild is the
+    whole chain. ValueError when no version is declared by `from_date`.
+    PURE: periods as build_periods() makes them.
+    """
+    built = [p for p in periods if p["from"] <= from_date]
+    if built:
+        return built[-1]
+    declared = min(p.get("effective_from", p["from"]) for p in periods)
+    if declared <= from_date:
+        return None
+    raise ValueError(
+        f"No version governs {from_date}: the first effective date is {declared}.")
+
+
 def _anchor(conn, series_id: int, day) -> tuple:
     """Stored level at or before `day`: (date, level), or (None, None)."""
     cur = conn.cursor()
@@ -502,7 +522,8 @@ def materialize(conn, portfolio_id: int, from_date=None) -> dict:
 
     from_date=None rebuilds the whole chain from the first version
     (base 100). With a date, the periods from the one governing that
-    date onward are rebuilt, anchored at the level already stored for
+    date onward (opening_period: by the date each was BUILT from, not
+    the one it declares) are rebuilt, anchored at the level already stored for
     that date (regenerate from the changed version's effective_from
     forward; earlier rows stay) - the result equals a full rebuild
     because the stored dates are the union of constituent dates, so
@@ -519,15 +540,15 @@ def materialize(conn, portfolio_id: int, from_date=None) -> dict:
 
     periods = build_periods(conn, portfolio_id)
     base = BASE_LEVEL
+    first = opening_period(periods, from_date) if from_date is not None else None
+    if from_date is not None and first is None:
+        logger.info(
+            f"{bench['procode']}: {from_date} is declared but precedes the first built "
+            f"date ({periods[0]['from']}); rebuilding the whole chain.")
+        from_date = None
     if from_date is not None:
         # The period governing from_date opens the rebuild, struck at
         # the stored level there.
-        keep = [p for p in periods if p["from"] <= from_date]
-        if not keep:
-            raise ValueError(
-                f"No version governs {from_date}: the first effective date is "
-                f"{periods[0]['from']}.")
-        first = keep[-1]
         anchor_date, anchor = _anchor(conn, series_id, first["from"])
         if anchor is None:
             raise ValueError(

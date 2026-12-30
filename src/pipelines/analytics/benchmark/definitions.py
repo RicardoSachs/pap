@@ -422,6 +422,62 @@ def governing_versions(conn, portfolio_id: int) -> list[dict]:
     return cur.fetchall()
 
 
+def version_on(conn, portfolio_id: int, day) -> dict | None:
+    """
+    The version whose basket prices the benchmark on `day`: the one the
+    holdings materialized at or before it were struck under. A version
+    governs from the first date every series of its basket has data
+    (materialize.start_on_common_dates), which can be later than the
+    effective_from it declares, so the declared date alone names a version
+    before it prices anything. Every reader that asks "which basket is in
+    force" asks here. Without holdings at or before the day (never
+    materialized, or the day precedes the first built date) it falls back
+    on the declared dates. None when no version reaches `day`.
+    """
+    if isinstance(day, str):
+        day = dt.date.fromisoformat(day)
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT version_id FROM vw_positions_model_current
+        WHERE portfolio_id = %s AND date <= %s
+        ORDER BY date DESC, version_id DESC LIMIT 1
+        """,
+        (portfolio_id, day))
+    struck = cur.fetchone()
+    by_id = {v["version_id"]: v for v in versions(conn, portfolio_id)}
+    if struck is not None and struck["version_id"] in by_id:
+        return by_id[struck["version_id"]]
+    declared = [v for v in governing_versions(conn, portfolio_id) if v["effective_from"] <= day]
+    return by_id[declared[-1]["version_id"]] if declared else None
+
+
+def versions_between(conn, portfolio_id: int, start, end) -> list[dict]:
+    """
+    The versions whose basket prices some date of [start, end], oldest
+    first: the ones holdings were struck under inside the window, the one
+    in force at its end last (version_on). Falls back on the declared
+    dates when nothing is materialized in the window.
+    """
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT version_id, MIN(date) AS first FROM vw_positions_model_current
+        WHERE portfolio_id = %s AND date BETWEEN %s AND %s
+        GROUP BY version_id ORDER BY MIN(date), version_id
+        """,
+        (portfolio_id, start, end))
+    order = [r["version_id"] for r in cur.fetchall()]
+    by_id = {v["version_id"]: v for v in versions(conn, portfolio_id)}
+    if order:
+        return [by_id[i] for i in order if i in by_id]
+    governing = governing_versions(conn, portfolio_id)
+    in_force = [v for v in governing if v["effective_from"] <= start]
+    declared = (in_force[-1:] or governing[:1]) + [
+        v for v in governing if start < v["effective_from"] <= end]
+    return [by_id[v["version_id"]] for v in declared]
+
+
 def constituents(conn, version_id: int) -> list[dict]:
     """The basket of one version, with the entity behind each series and
     the procode of each side of the conversion (None when not used)."""

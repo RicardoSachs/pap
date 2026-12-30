@@ -56,6 +56,23 @@ def test_benchmarks_come_flagged_when_asked_for(book):
     assert "benchmark" not in out["series"][0]
 
 
+def test_a_benchmark_line_ends_where_the_afp_lines_do(book, monkeypatch):
+    # The index quoted one day after the last unit value: that level is not
+    # drawn, or the line would close on a return the windows tables - read
+    # at the last unit value - do not show.
+    later = dt.date(2026, 11, 4)
+    monkeypatch.setitem(QUOTES, 9, [(D1, 99.0), (D2, 100.0), (later, 101.0)])
+    out = spp.series(2, ["HOUSE"], "valor_cuota", benchmarks=True)
+    assert out["series"][1]["points"] == [[str(D1), 99.0], [str(D2), 100.0]]
+
+
+def test_a_benchmark_is_drawn_whole_when_no_afp_line_has_data(book, monkeypatch):
+    monkeypatch.setitem(QUOTES, 1, [])
+    out = spp.series(2, ["HOUSE"], "valor_cuota", benchmarks=True)
+    assert out["series"][0]["points"] == []
+    assert out["series"][1]["points"] == [[str(D2), 100.0]]
+
+
 def test_an_index_has_no_fund_size(book):
     other = next(m for m in spp.afps.METRIC_FIELD if m != "valor_cuota")
     out = spp.series(2, ["HOUSE"], other, benchmarks=True)

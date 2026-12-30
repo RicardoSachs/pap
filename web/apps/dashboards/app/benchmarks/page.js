@@ -214,11 +214,25 @@ export default function BenchmarksPanelPage() {
   const lastDate = levels?.length ? levels[levels.length - 1][0] : null;
   // The date everything is read at: the control date, on the index's last
   // level at or before it; the index's last date when none was picked.
-  const asOf = useMemo(() => {
+  const ownAsOf = useMemo(() => {
     if (!controlDate || !levels?.length) return lastDate;
     const at = [...levels].reverse().find((p) => p[0] <= controlDate);
     return at ? at[0] : lastDate;
   }, [controlDate, levels, lastDate]);
+  // An index assigned to a fund is read with it. The windows table stops at
+  // the fund's last unit value on or before the control date, and the index
+  // quotes on days the fund does not (a holiday here, the day the SBS has
+  // not published yet): the chart and the Performance figures would then
+  // run one day further than the table under the same control date, and
+  // the FY of one would not be the FY of the other. Everything is read at
+  // the table's date instead, and a notice says so (readEarlier).
+  const tableControl = win?.procode === selected ? win?.control : null;
+  const asOf = useMemo(() => {
+    if (!tableControl || !ownAsOf || tableControl >= ownAsOf) return ownAsOf;
+    const at = [...(levels || [])].reverse().find((p) => p[0] <= tableControl);
+    return at ? at[0] : ownAsOf;
+  }, [tableControl, ownAsOf, levels]);
+  const readEarlier = !!asOf && !!ownAsOf && asOf < ownAsOf;
   const upTo = useMemo(() => (levels || []).filter((p) => !asOf || p[0] <= asOf), [levels, asOf]);
   const range = useMemo(() => periodWindow(period, asOf,
     { customFrom: dash?.customFrom, customTo: dash?.customTo }),
@@ -529,6 +543,14 @@ export default function BenchmarksPanelPage() {
           <b>{current.display_name} is behind its prices.</b> It is computed to {fDate(current.to)} and its
           constituents have prices to {fDate(current.prices_to)}: from {fDate(current.to)} on its returns read 0 and
           the excess of the fund is not valid. Press <b>Rebuild</b> in <b>Registry</b> to bring it up to date.
+        </div>
+      )}
+      {readEarlier && (
+        <div className="panel bm-behind read-at-note" role="status">
+          <b>Read at {fDate(asOf)}.</b> {current?.display_name || selected} has a level on {fDate(ownAsOf)}
+          {fund != null && houseName ? ` and ${houseName} F${fund} has no unit value that day yet` : ''}:
+          the chart, the returns and the risk on this page stop where the windows table does, so that
+          both give the same figures.
         </div>
       )}
 

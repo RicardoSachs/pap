@@ -498,6 +498,13 @@ def series(fund: int, requested_afps: list[str] | None, metric: str,
         if assigned:
             bench_series = [{"series_id": b["series_id"], "col": b["procode"]} for b in assigned]
             long_b = _prices(bench_series, date_from, date_to)
+            # A benchmark line ends where the AFP lines do. An index quotes
+            # on days the SBS has no unit value for (a holiday here, the day
+            # not published yet); drawn to its own last level it would close
+            # on a return the windows tables - read at the last unit value -
+            # do not show for it.
+            if not long.empty and not long_b.empty:
+                long_b = long_b[long_b["date"] <= long["date"].max()]
             bench_points: dict[int, list] = {}
             if not long_b.empty:
                 long_b = long_b.sort_values("date")

@@ -373,6 +373,78 @@ def test_removing_the_first_version_moves_the_start_and_leaves_no_stale_level(co
                         "WHERE portfolio_id = %s", bench["portfolio_id"]) == 2
 
 
+def _measured(conn, bench, days):
+    """A fund with a stored tracking error against the benchmark on `days`."""
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO dim_portfolio (procode, source, display_name, portfolio_type, base_currency, status) "
+        "VALUES (%s, 'fms', 'A fund', 'own_account', 'PEN', 'active') RETURNING portfolio_id",
+        (f"{bench['procode']}_FUND",))
+    fund = cur.fetchone()["portfolio_id"]
+    for day in days:
+        cur.execute(
+            "INSERT INTO fact_tracking_error (portfolio_id, benchmark_portfolio_id, date, "
+            "window_days, te, te_zero_vol) VALUES (%s, %s, %s, 250, 0.01, 0.01)",
+            (fund, bench["portfolio_id"], day))
+    return fund
+
+
+def _measured_dates(conn, bench):
+    cur = conn.cursor()
+    cur.execute("SELECT date FROM fact_tracking_error WHERE benchmark_portfolio_id = %s ORDER BY date",
+                (bench["portfolio_id"],))
+    return [r["date"] for r in cur.fetchall()]
+
+
+def test_a_removed_version_takes_the_tracking_error_computed_with_its_basket(conn):
+    """The scheduled run only appends after the last stored date: rows left
+    behind would never be computed again and the history would mix baskets."""
+    days = [dt.date(2026, 1, d) for d in (2, 5, 6)]
+    bench, first, second = _two_versions(conn, "TEST_VERSION_TE")
+    other, _, _ = _two_versions(conn, "TEST_VERSION_TE_OTHER")
+    _measured(conn, bench, days)
+    _measured(conn, other, days)
+
+    # The second version struck its holdings on the 5th: the 2nd was the
+    # first version's and stays, for the history to be extended from.
+    result = removal.delete_version(conn, bench["portfolio_id"], second)
+    assert result["removed"]["fact_tracking_error"] == 2 and result["struck"] == days[1]
+    assert _measured_dates(conn, bench) == days[:1]
+    assert _measured_dates(conn, other) == days             # another benchmark's history
+
+
+def test_removing_the_first_version_takes_the_whole_tracking_error_history(conn):
+    days = [dt.date(2026, 1, d) for d in (2, 5, 6)]
+    bench, first, _ = _two_versions(conn, "TEST_VERSION_TE_FIRST")
+    _measured(conn, bench, days)
+    assert removal.delete_version(conn, bench["portfolio_id"], first)["removed"]["fact_tracking_error"] == 3
+    assert _measured_dates(conn, bench) == []
+
+
+def test_a_version_of_a_benchmark_another_one_holds_is_refused(conn):
+    """The removal rebuilds the levels; a benchmark built on them would keep
+    the ones it computed from the old chain."""
+    bench, first, second = _two_versions(conn, "TEST_VERSION_HELD")
+    parent = definitions.ensure_benchmark(conn, "TEST_VERSION_PARENT", "Parent")
+    definitions.add_version(
+        conn, parent["portfolio_id"], effective_from=dt.date(2026, 1, 2),
+        method="buy_and_hold", change_type="initial", reason="test",
+        constituents=[{"label": "child", "series_id": bench["series_id"], "weight": 1}])
+
+    with pytest.raises(removal.BenchmarkInUse, match="constituent of Parent"):
+        removal.removable_version(conn, bench["portfolio_id"], second)
+    with pytest.raises(removal.BenchmarkInUse):
+        removal.delete_version(conn, bench["portfolio_id"], second)
+    assert len(definitions.versions(conn, bench["portfolio_id"])) == 2
+    # The parent's own versions are not held by anyone.
+    definitions.add_version(
+        conn, parent["portfolio_id"], effective_from=dt.date(2026, 1, 5),
+        method="buy_and_hold", change_type="rebalance", reason="test",
+        constituents=[{"label": "child", "series_id": bench["series_id"], "weight": 1}])
+    assert removal.removable_version(conn, parent["portfolio_id"],
+                                     definitions.versions(conn, parent["portfolio_id"])[-1]["version_id"])
+
+
 def test_the_only_version_and_a_foreign_version_are_refused(conn):
     bench, first, second = _two_versions(conn, "TEST_VERSION_GUARD")
     other, other_first, _ = _two_versions(conn, "TEST_VERSION_OTHER")

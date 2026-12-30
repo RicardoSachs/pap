@@ -128,7 +128,8 @@ def delete(procode: str) -> dict:
 
 def check_version_removal(procode: str, version_id: int) -> dict:
     """The version, when it can be removed (reads only). LookupError for an
-    unknown benchmark or version, ValueError when it is the only one."""
+    unknown benchmark or version, ValueError when it is the only one or
+    another benchmark holds this one's levels (removal.BenchmarkInUse)."""
     with get_connection() as conn:
         return removal.removable_version(conn, _portfolio_id(conn, procode), version_id)
 
@@ -141,11 +142,16 @@ def remove_version(procode: str, version_id: int) -> dict:
     """
     with get_connection() as conn:
         pid = _portfolio_id(conn, procode)
-        removal.delete_version(conn, pid, version_id)
+        result = removal.delete_version(conn, pid, version_id)
         summary = materialize(conn, pid)
     summary["from"] = str(summary["from"])
     summary["to"] = str(summary["to"])
     summary["removed_version_id"] = version_id
+    # The tracking error dates computed with the removed basket, gone with
+    # it: the screen says so, since nothing recomputes them on its own
+    # where the scheduled run is not on.
+    summary["tracking_error_removed"] = result["removed"]["fact_tracking_error"]
+    summary["tracking_error_from"] = str(result["struck"]) if result["struck"] else None
     return summary
 
 

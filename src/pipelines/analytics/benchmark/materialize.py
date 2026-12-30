@@ -18,9 +18,9 @@
 #   - buy_and_hold: weights are the allocation AT effective_from only;
 #     afterwards each holding floats with its price (weights drift).
 #   - fixed_weights: the same allocation is re-struck at every
-#     rebalance boundary (monthly | quarterly | annual: calendar period
-#     starts; daily: every date a constituent quotes) until the next
-#     version takes over.
+#     rebalance boundary (monthly | quarterly | semiannual | annual:
+#     calendar period starts; daily: every date a constituent quotes)
+#     until the next version takes over.
 #   - heuristic: a named rule without a module yet; refused.
 #   - The notional is explicit and unitless: valor_cartera = level,
 #     valor_cuota = level (one quota outstanding), so
@@ -288,17 +288,18 @@ def rebalance_dates(start, end, frequency: str) -> list:
     """
     Calendar boundaries strictly after `start` and at or before `end`
     where a fixed-weights basket is re-struck: the first day of every
-    month, quarter or year. A boundary that is not a trading day is
+    month, quarter, half-year or year. A boundary that is not a trading day is
     fine: chain() forward-fills prices onto it.
     """
-    months = {"monthly": 1, "quarterly": 3, "annual": 12}
+    months = {"monthly": 1, "quarterly": 3, "semiannual": 6, "annual": 12}
     if frequency not in months:
         raise ValueError(
             f"Unknown rebalance frequency {frequency!r}; "
             f"one of {', '.join(sorted(months))}.")
     step = months[frequency]
     # First boundary: the next period start after `start`, aligned to
-    # the calendar (quarters start in Jan/Apr/Jul/Oct, years in Jan).
+    # the calendar (quarters start in Jan/Apr/Jul/Oct, half-years in
+    # Jan/Jul, years in Jan).
     y, m = start.year, start.month
     m = ((m - 1) // step + 1) * step + 1
     while m > 12:

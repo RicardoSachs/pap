@@ -363,6 +363,20 @@ def test_a_partial_rebuild_from_a_declared_date_before_the_data_is_the_whole_cha
         materialize(conn, pid, from_date=dt.date(2025, 12, 31))
 
 
+def test_every_frequency_a_version_can_declare_is_one_the_table_accepts(conn, two_versions):
+    """The CHECK lives in a schema file of its own; a frequency added to
+    FREQUENCIES and not to it would fail on the insert, not at validation."""
+    f = two_versions
+    for frequency in definitions.FREQUENCIES:
+        definitions.add_version(
+            conn, f["bench"]["portfolio_id"], effective_from=D4, method="fixed_weights",
+            rebalance_frequency=frequency, change_type="methodology", reason=f"{frequency} weights",
+            constituents=[{"label": "A", "series_id": f["a"]["series_id"], "weight": 100}])
+    stored = [v["rebalance_frequency"] for v in definitions.versions(conn, f["bench"]["portfolio_id"])]
+    assert stored[2:] == list(definitions.FREQUENCIES)
+    materialize(conn, f["bench"]["portfolio_id"])          # the last one governs D4: annual
+
+
 def test_heuristic_is_refused_before_writing(conn, two_versions):
     f = two_versions
     pid = f["bench"]["portfolio_id"]

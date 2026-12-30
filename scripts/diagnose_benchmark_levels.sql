@@ -13,7 +13,7 @@
 --              the next strike. They change only when
 --                - a new version takes over (version_id changes),
 --                - a fixed_weights basket re-strikes: the 1st calendar
---                  day of the month / quarter / year, not the last
+--                  day of the month / quarter / half-year / year, not the last
 --                  business day,
 --                - the constituent quotes ex-dividend or ex-split:
 --                  units / factor (the dividend is reinvested in the

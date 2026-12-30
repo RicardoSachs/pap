@@ -61,6 +61,8 @@ def test_rebalance_frequency_goes_with_fixed_weights_only():
         _ok(method="buy_and_hold", rebalance_frequency="monthly")
     v = _ok(method="fixed_weights", rebalance_frequency="quarterly")
     assert v["rebalance_frequency"] == "quarterly"
+    for frequency in ("daily", "monthly", "quarterly", "semiannual", "annual"):
+        assert _ok(method="fixed_weights", rebalance_frequency=frequency)["rebalance_frequency"] == frequency
 
 
 def test_effective_from_accepts_iso_text_but_not_the_future():

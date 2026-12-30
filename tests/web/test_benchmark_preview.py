@@ -86,6 +86,27 @@ def test_daily_rebalancing_is_the_weighted_sum_of_the_constituents_changes():
     assert svc.preview({"constituents": legs})["rebalance"] == "manual"
 
 
+def test_a_periodic_rebalancing_restores_the_weights_on_its_calendar(monkeypatch):
+    # A doubles in January and B gains 10% in February, 50/50.
+    days = [dt.date(2026, 1, 29), dt.date(2026, 1, 30), dt.date(2026, 2, 2), dt.date(2026, 2, 3)]
+    monkeypatch.setitem(PRICES, 1, dict(zip(days, [10.0, 20.0, 20.0, 20.0])))
+    monkeypatch.setitem(PRICES, 4, dict(zip(days, [50.0, 50.0, 50.0, 55.0])))
+    legs = [_leg(1, 50), _leg(4, 50)]
+    held = svc.preview({"constituents": legs})
+    monthly = svc.preview({"constituents": legs, "rebalance": "monthly"})
+    assert (held["rebalance"], monthly["rebalance"]) == ("manual", "monthly")
+    # Held, B is a third of the basket by February; re-struck on the 1st, half.
+    assert held["rows"][0]["change"] == pytest.approx(0.10 / 3)
+    assert monthly["rows"][0]["change"] == pytest.approx(0.05)
+    assert monthly["rows"][0]["level"] == pytest.approx(150 * 1.05)
+    # No quarter starts inside the window: the same as held.
+    quarterly = svc.preview({"constituents": legs, "rebalance": "quarterly"})
+    assert quarterly["rebalance"] == "quarterly"
+    assert [r["level"] for r in quarterly["rows"]] == pytest.approx([r["level"] for r in held["rows"]])
+    # A frequency no version can carry is not one.
+    assert svc.preview({"constituents": legs, "rebalance": "weekly"})["rebalance"] == "manual"
+
+
 def test_rows_come_newest_first_and_are_limited():
     out = svc.preview({"constituents": [_leg(1)], "rows": 2})
     assert [r["date"] for r in out["rows"]] == [str(D[3]), str(D[2])]

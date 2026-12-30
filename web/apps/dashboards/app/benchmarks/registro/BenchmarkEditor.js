@@ -25,8 +25,10 @@
 //           weighted sum of the constituents' returns (fixed_weights with a
 //           daily frequency).
 // The other frequencies of fixed_weights (monthly, quarterly, annual) are
-// not offered here, though a version carrying one still renders in the
-// history.
+// not offered for a new benchmark, but a benchmark whose latest version
+// carries one KEEPS it: it shows as a third choice, selected, and a new
+// version is saved with the same method and frequency unless the operator
+// picks Manual or Daily.
 // ---------------------------------------------------------------------------
 'use client';
 
@@ -44,13 +46,42 @@ const REBALANCING = {
   manual: { method: 'buy_and_hold', rebalance_frequency: null },
   daily: { method: 'fixed_weights', rebalance_frequency: 'daily' },
 };
-const rebalancingOf = (v) => (v?.method === 'fixed_weights' && v?.rebalance_frequency === 'daily' ? 'daily' : 'manual');
-// For reading the history: a version may carry a method or a frequency
-// this editor does not offer.
+// A version may carry a method or a frequency this editor does not offer
+// (fixed weights rebalanced monthly, quarterly or annually; a heuristic).
+// 'keep' is that one: read as what it is and saved as it came, never as
+// "manual" - that turned a monthly basket into buy_and_hold on the next save.
+const rebalancingOf = (v) => {
+  if (!v || v.method === 'buy_and_hold') return 'manual';
+  return v.method === 'fixed_weights' && v.rebalance_frequency === 'daily' ? 'daily' : 'keep';
+};
 const METHOD_LABELS = {
   buy_and_hold: 'Manual rebalancing', fixed_weights: 'Fixed weights (periodic rebalancing)', heuristic: 'Heuristic',
 };
 const FREQUENCY_LABELS = { daily: 'daily', monthly: 'monthly', quarterly: 'quarterly', annual: 'annual' };
+// How a version is rebalanced, in one word: manual, daily, monthly...
+const rebalancingName = (v) => {
+  const kind = rebalancingOf(v);
+  if (kind !== 'keep') return kind;
+  return v.method === 'fixed_weights'
+    ? (FREQUENCY_LABELS[v.rebalance_frequency] || v.rebalance_frequency || 'fixed weights')
+    : (METHOD_LABELS[v.method] || v.method).toLowerCase();
+};
+const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+// What a choice saves: 'keep' is the latest version's own method and frequency.
+const savedRebalancing = (choice, latest) => (choice === 'keep' && rebalancingOf(latest) === 'keep'
+  ? { method: latest.method, rebalance_frequency: latest.rebalance_frequency || null }
+  : REBALANCING[choice] || REBALANCING.manual);
+// What the preview prices a choice as: the frequency of fixed weights, or held.
+const previewRebalancing = (choice, latest) => {
+  const saved = savedRebalancing(choice, latest);
+  return saved.method === 'fixed_weights' ? saved.rebalance_frequency : 'manual';
+};
+const PREVIEW_RESTORED = {
+  daily: ' restored every day (each day is the weighted sum of the constituents\' changes)',
+  monthly: ' restored on the first day of every month',
+  quarterly: ' restored on the first day of every quarter',
+  annual: ' restored on the first day of every year',
+};
 const ENTITY_TYPES = { security: 'Security (stock, ETF, bond)', index: 'Index', fund: 'Fund' };
 const STATUS = {
   active: 'active', 'backfill-pending': 'history pending', suspended: 'suspended',
@@ -122,9 +153,7 @@ function BasketPreview({ preview, empty }) {
           {preview.problem ? <p className="page-sub neg">{preview.problem}</p> : (
             <>
               <p className="page-sub">Struck at 100 on {fDate(preview.start)} with the weights above,
-                {preview.rebalance === 'daily'
-                  ? ' restored every day (each day is the weighted sum of the constituents\' changes)'
-                  : ' then held (they drift with prices)'}: {nInt(preview.dates)} dates to {fDate(preview.end)}, the last {preview.rows.length} shown.
+                {PREVIEW_RESTORED[preview.rebalance] || ' then held (they drift with prices)'}: {nInt(preview.dates)} dates to {fDate(preview.end)}, the last {preview.rows.length} shown.
                 {preview.weights_ok ? '' : ' The weights do not sum to 1 or 100 yet: shown in proportion.'}</p>
               <div className="table-wrap bm-preview-table">
                 <table>
@@ -341,7 +370,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
 
   // The basket as it would price, asked again a moment after each change
   // to it. Reads only: nothing is saved until "Save version".
-  const previewKey = rebalance + JSON.stringify(constituents.map((c) => [
+  const previewRebalance = previewRebalancing(rebalance, latest);
+  const previewKey = previewRebalance + JSON.stringify(constituents.map((c) => [
     c.series_id, c.weight, c.fx?.series_id || null, c.fxDivisor?.series_id || null]));
   useEffect(() => {
     if (!constituents.length) { setPreview(null); return undefined; }
@@ -349,7 +379,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     const timer = setTimeout(async () => {
       const r = await apiSend('/api/benchmarks/preview', 'POST', {
         rows: 30,
-        rebalance,
+        rebalance: previewRebalance,
         constituents: constituents.map((c) => ({
           label: c.label, series_id: c.series_id,
           weight: c.weight === '' || Number.isNaN(Number(c.weight)) ? null : Number(c.weight),
@@ -452,7 +482,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     setSaveEcho('');
     const body = {
       effective_from: effectiveFrom,
-      ...REBALANCING[rebalance],
+      ...savedRebalancing(rebalance, latest),
       change_type: changeType,
       reason: reason.trim(),
       support_doc: supportDoc.trim() || null,
@@ -597,7 +627,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
             Rebalancing is <b>manual</b> (the weights are struck on that date and drift with
             prices until the next version, which is the one that rebalances) or <b>daily</b> (the
             weights are restored every day: each day's return is the weighted sum of the
-            constituents' returns). Levels are rebuilt from the first
+            constituents' returns). A benchmark whose latest version is rebalanced on another
+            calendar (monthly, quarterly, annual) keeps it unless one of the two is chosen. Levels are rebuilt from the first
             version (base 100) and never loaded by hand.</p>
 
           <div className="controls spp-controls">
@@ -618,11 +649,15 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
                   .map(([k, label]) => <option key={k} value={k}>{label}</option>)}
               </select></div>
             <div className="field"><label>Rebalancing</label>
-              <SppSeg items={[['Manual', 'manual'], ['Daily', 'daily']]} value={rebalance} onChange={setRebalance} /></div>
+              {/* A third choice only when the latest version carries a method
+                  the two do not cover: it is the one a new version keeps. */}
+              <SppSeg items={[['Manual', 'manual'], ['Daily', 'daily'],
+                ...(rebalancingOf(latest) === 'keep' ? [[capital(rebalancingName(latest)), 'keep']] : [])]}
+                value={rebalance} onChange={setRebalance} /></div>
           </div>
           {latest && rebalance !== rebalancingOf(latest) && (
             <p className="page-sub dim" style={{ margin: '6px 0 0' }}>
-              This changes how the benchmark is rebalanced from the effective date on (it is {rebalancingOf(latest)} today):
+              This changes how the benchmark is rebalanced from the effective date on (it is {rebalancingName(latest)} today):
               "Methodology change" is the change type that says so.</p>
           )}
           <div className="controls spp-controls" style={{ marginTop: 8 }}>

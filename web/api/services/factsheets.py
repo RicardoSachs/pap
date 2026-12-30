@@ -861,11 +861,11 @@ def bench_risk(ctx: Context, params: dict) -> dict:
        "weight.", params=[P_BENCH])
 def bench_composition(ctx: Context, params: dict) -> dict:
     b = ctx.benchmark(params)
-    in_force = [v for v in benchmarks.versions(b["procode"])
-                if str(v["effective_from"]) <= str(ctx.control)]
-    if not in_force:
+    # By the holdings struck, not by the declared date: a version governs
+    # from the first date all its series have data.
+    v = benchmarks.version_on(b["procode"], ctx.control)
+    if v is None:
         raise BlockError(f"{b['display_name']} has no version in force at the control date.")
-    v = max(in_force, key=lambda x: (str(x["effective_from"]), x["version_id"]))
 
     def conversion(c):
         text = (f"× {c['fx_procode']}" if c["fx_procode"] else "") \

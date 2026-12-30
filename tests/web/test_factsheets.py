@@ -267,6 +267,34 @@ def test_the_return_tables_close_with_the_houses_rank_among_the_afps(no_database
     assert last("spp.returns_absolute", fund=3)[1]["cells"] == ["Rank", "-", "2"]
 
 
+def test_the_composition_block_prints_the_basket_that_prices_the_control_date(no_database, monkeypatch):
+    asked = []
+
+    def version_on(procode, day):
+        asked.append((procode, str(day)))
+        return {"version_id": 4, "effective_from": dt.date(2026, 3, 1), "constituents": [
+            {"label": "SPX", "procode": "SPX_IDX", "weight": 0.6, "fx_procode": "USDPEN",
+             "fx_divisor_procode": None},
+            {"label": "SOB", "procode": "LVA_SOB", "weight": 0.4, "fx_procode": None,
+             "fx_divisor_procode": None}]}
+
+    monkeypatch.setattr(fs.benchmarks, "list_benchmarks", lambda: [
+        {"procode": "IDX", "display_name": "Index", "fund": 2, "points": 300}])
+    monkeypatch.setattr(fs.benchmarks, "version_on", version_on)
+    # The declared dates are not asked: a version declared before it has
+    # data would be named while the earlier one still prices the index.
+    monkeypatch.setattr(fs.benchmarks, "versions", lambda procode: pytest.fail("declared dates"))
+    (table,) = fs.render({"fund": 2, "blocks": [{"key": "bench.composition"}]})["blocks"]
+    assert asked == [("IDX", "2026-11-26")]
+    assert "version 4" in table["subtitle"]
+    assert [r["cells"] for r in table["rows"]] == [
+        ["SPX", "SPX_IDX", "× USDPEN", "60.00%"], ["SOB", "LVA_SOB", "-", "40.00%"]]
+
+    monkeypatch.setattr(fs.benchmarks, "version_on", lambda procode, day: None)
+    (none,) = fs.render({"fund": 2, "blocks": [{"key": "bench.composition"}]})["blocks"]
+    assert none["kind"] == "error" and "no version in force" in none["error"]
+
+
 def test_a_period_starts_at_the_close_the_return_tables_use_as_base(no_database, monkeypatch):
     # 31/10/2026 is a Saturday: the fiscal year's base is the close of 30/10.
     monkeypatch.setattr(fs.spp, "windows", lambda day, metric: {

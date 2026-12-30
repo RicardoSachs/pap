@@ -170,6 +170,30 @@ def test_holdings_are_end_of_day_and_sum_to_the_level():
     assert by_label["B"]["weight"] == pytest.approx(0.5)
 
 
+def test_a_partial_rebuild_opens_with_the_period_built_by_its_date():
+    from src.pipelines.analytics.benchmark.materialize import opening_period
+
+    jan1, mar15, jun1, jun10 = (dt.date(2020, 1, 1), dt.date(2020, 3, 15),
+                                dt.date(2020, 6, 1), dt.date(2020, 6, 10))
+    # Declared on 1 Jan and 1 Jun; each built from the first date its
+    # basket has data, as start_on_common_dates leaves them.
+    periods = [{"version_id": 1, "effective_from": jan1, "from": mar15},
+               {"version_id": 2, "effective_from": jun1, "from": jun10}]
+    assert opening_period(periods, mar15)["version_id"] == 1
+    # Declared but not built yet: the earlier basket still prices the index.
+    assert opening_period(periods, jun1)["version_id"] == 1
+    assert opening_period(periods, jun10)["version_id"] == 2
+    # Declared that day, nothing built before the chain's first date: the
+    # whole chain, not "no version governs".
+    assert opening_period(periods, jan1) is None
+    assert opening_period(periods, dt.date(2020, 2, 1)) is None
+    with pytest.raises(ValueError, match="first effective date is 2020-01-01"):
+        opening_period(periods, dt.date(2019, 12, 31))
+    # Periods made by hand, without a declared date, read their start as it.
+    with pytest.raises(ValueError, match="No version governs"):
+        opening_period([{"from": mar15}], jan1)
+
+
 def test_rebalance_dates_are_calendar_boundaries_after_the_start():
     start, end = dt.date(2026, 1, 15), dt.date(2026, 7, 10)
     assert rebalance_dates(start, end, "monthly") == [

@@ -166,24 +166,34 @@ def versions(procode: str) -> list[dict]:
     """Every version with its basket, oldest first."""
     with get_connection() as conn:
         pid = _portfolio_id(conn, procode)
-        out = []
-        for v in definitions.versions(conn, pid):
-            basket = definitions.constituents(conn, v["version_id"])
-            out.append({
-                **{k: v[k] for k in ("version_id", "effective_from", "method",
-                                     "rebalance_frequency", "change_type", "reason",
-                                     "support_doc", "recorded_by", "supersedes_version_id")},
-                "created_at": v["created_at"].isoformat(timespec="seconds"),
-                "constituents": [{"series_id": c["series_id"], "label": c["label"],
-                                  "weight": float(c["weight"]),
-                                  "fx_series_id": c["fx_series_id"],
-                                  "fx_divisor_series_id": c["fx_divisor_series_id"],
-                                  "fx_procode": c["fx_procode"],
-                                  "fx_divisor_procode": c["fx_divisor_procode"],
-                                  "procode": c["procode"], "field": c["field"],
-                                  "source": c["source"]} for c in basket],
-            })
-        return out
+        return [_version_json(conn, v) for v in definitions.versions(conn, pid)]
+
+
+def version_on(procode: str, day) -> dict | None:
+    """The version whose basket prices the index on `day`, with its basket
+    (definitions.version_on: by the holdings, not by the declared date).
+    None when no version reaches the day."""
+    with get_connection() as conn:
+        v = definitions.version_on(conn, _portfolio_id(conn, procode), day)
+        return _version_json(conn, v) if v else None
+
+
+def _version_json(conn, v: dict) -> dict:
+    basket = definitions.constituents(conn, v["version_id"])
+    return {
+        **{k: v[k] for k in ("version_id", "effective_from", "method",
+                             "rebalance_frequency", "change_type", "reason",
+                             "support_doc", "recorded_by", "supersedes_version_id")},
+        "created_at": v["created_at"].isoformat(timespec="seconds"),
+        "constituents": [{"series_id": c["series_id"], "label": c["label"],
+                          "weight": float(c["weight"]),
+                          "fx_series_id": c["fx_series_id"],
+                          "fx_divisor_series_id": c["fx_divisor_series_id"],
+                          "fx_procode": c["fx_procode"],
+                          "fx_divisor_procode": c["fx_divisor_procode"],
+                          "procode": c["procode"], "field": c["field"],
+                          "source": c["source"]} for c in basket],
+    }
 
 
 def changelog(procode: str) -> list[dict]:
@@ -1095,9 +1105,11 @@ def constituents_panel(procode: str, date_from=None, date_to=None) -> dict | Non
     The constituents of one benchmark over a window: the index rebased to
     100 on the window's first date, each constituent's line on that scale,
     and how each series - the constituents and the conversion legs - covers
-    the index's dates. The baskets are those of the versions that govern
+    the index's dates. The baskets are those of the versions that price
     some date of the window; `current` marks the basket in force at its
-    end. None when the benchmark does not exist.
+    end. Both by the holdings struck, not by the declared dates: a version
+    governs from the first date all its series have data, which can be
+    later than its effective_from. None when the benchmark does not exist.
     """
     with get_connection() as conn:
         bench = definitions.benchmark_by_procode(conn, procode)
@@ -1127,13 +1139,15 @@ def constituents_panel(procode: str, date_from=None, date_to=None) -> dict | Non
         out.update({"from": str(start), "to": str(end),
                     "index": [[str(d), index[d]] for d in grid]})
 
-        governing = definitions.governing_versions(conn, bench["portfolio_id"])
-        in_force = [v for v in governing if v["effective_from"] <= start]
-        touching = (in_force[-1:] or governing[:1]) + [
-            v for v in governing if start < v["effective_from"] <= end]
+        touching = definitions.versions_between(conn, bench["portfolio_id"], start, end)
         if not touching:
             return out
-        current_id = touching[-1]["version_id"]
+        current = definitions.version_on(conn, bench["portfolio_id"], end)
+        current_id = (current or touching[-1])["version_id"]
+        # The basket in force goes last: the latest version that holds a
+        # series names it.
+        touching = [v for v in touching if v["version_id"] != current_id] + [
+            v for v in touching if v["version_id"] == current_id]
 
         baskets: dict[tuple, dict] = {}
         for v in touching:

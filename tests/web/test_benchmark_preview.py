@@ -108,6 +108,29 @@ def test_a_periodic_rebalancing_restores_the_weights_on_its_calendar(monkeypatch
     assert svc.preview({"constituents": legs, "rebalance": "weekly"})["rebalance"] == "manual"
 
 
+def test_a_frequency_the_database_does_not_accept_yet_says_what_to_do(monkeypatch):
+    import psycopg
+
+    def refused(conn, pid, **version):
+        raise psycopg.errors.CheckViolation(
+            'new row violates check constraint "dim_benchmark_version_rebalance_frequency_check"')
+
+    monkeypatch.setattr(svc, "_portfolio_id", lambda conn, procode: 1)
+    monkeypatch.setattr(svc.definitions, "add_version", refused)
+    payload = {"effective_from": "2026-01-05", "method": "fixed_weights",
+               "rebalance_frequency": "semiannual", "change_type": "methodology"}
+    with pytest.raises(ValueError, match="'semiannual' yet.*bootstrap_db"):
+        svc.add_version("B1", payload)
+
+    # Any other check is not this one's to explain.
+    def other(conn, pid, **version):
+        raise psycopg.errors.CheckViolation('violates check constraint "weight_positive"')
+
+    monkeypatch.setattr(svc.definitions, "add_version", other)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        svc.add_version("B1", payload)
+
+
 def test_rows_come_newest_first_and_are_limited():
     out = svc.preview({"constituents": [_leg(1)], "rows": 2})
     assert [r["date"] for r in out["rows"]] == [str(D[3]), str(D[2])]

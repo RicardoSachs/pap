@@ -200,6 +200,9 @@ def test_rebalance_dates_are_calendar_boundaries_after_the_start():
         dt.date(2026, m, 1) for m in range(2, 8)]
     assert rebalance_dates(start, end, "quarterly") == [
         dt.date(2026, 4, 1), dt.date(2026, 7, 1)]
+    assert rebalance_dates(start, end, "semiannual") == [dt.date(2026, 7, 1)]
+    assert rebalance_dates(dt.date(2025, 7, 1), end, "semiannual") == [
+        dt.date(2026, 1, 1), dt.date(2026, 7, 1)]              # 1 Jan and 1 Jul, across the year
     assert rebalance_dates(start, end, "annual") == []
     assert rebalance_dates(dt.date(2025, 11, 20), end, "annual") == [dt.date(2026, 1, 1)]
     # A start ON a boundary strikes there already; the next one follows.

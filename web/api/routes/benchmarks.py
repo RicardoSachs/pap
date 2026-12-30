@@ -73,7 +73,7 @@ class PreviewIn(BaseModel):
     constituents: list[PreviewConstituentIn]
     rows: int = 30
     # "manual" (weights drift until the next version), "daily" or another
-    # frequency of fixed weights: "monthly", "quarterly", "annual".
+    # frequency of fixed weights: "monthly", "quarterly", "semiannual", "annual".
     rebalance: str = "manual"
 
 

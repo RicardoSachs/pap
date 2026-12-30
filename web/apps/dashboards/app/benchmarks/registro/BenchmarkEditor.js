@@ -24,11 +24,15 @@
 //   Daily   the weights are restored every day, so each day's return is the
 //           weighted sum of the constituents' returns (fixed_weights with a
 //           daily frequency).
-// The other frequencies of fixed_weights (monthly, quarterly, annual) are
-// not offered for a new benchmark, but a benchmark whose latest version
-// carries one KEEPS it: it shows as a third choice, selected, and a new
-// version is saved with the same method and frequency unless the operator
-// picks Manual or Daily.
+//   Monthly, Quarterly, Semiannual
+//           the weights are restored on the first day of every month,
+//           quarter (Jan, Apr, Jul, Oct) or half-year (Jan, Jul) and drift
+//           in between (fixed_weights with that frequency).
+// A new version starts from the choice of the latest one. A method the
+// buttons do not cover (fixed weights rebalanced annually, a heuristic)
+// is KEPT: it shows as one more choice, selected, and the new version is
+// saved with the same method and frequency unless the operator picks
+// another.
 // ---------------------------------------------------------------------------
 'use client';
 
@@ -45,19 +49,27 @@ import { apiUrl, fDate, fTime, nInt, todayLocal } from '../../../lib/spp';
 const REBALANCING = {
   manual: { method: 'buy_and_hold', rebalance_frequency: null },
   daily: { method: 'fixed_weights', rebalance_frequency: 'daily' },
+  monthly: { method: 'fixed_weights', rebalance_frequency: 'monthly' },
+  quarterly: { method: 'fixed_weights', rebalance_frequency: 'quarterly' },
+  semiannual: { method: 'fixed_weights', rebalance_frequency: 'semiannual' },
 };
-// A version may carry a method or a frequency this editor does not offer
-// (fixed weights rebalanced monthly, quarterly or annually; a heuristic).
-// 'keep' is that one: read as what it is and saved as it came, never as
-// "manual" - that turned a monthly basket into buy_and_hold on the next save.
+const REBALANCING_CHOICES = [['Manual', 'manual'], ['Daily', 'daily'], ['Monthly', 'monthly'],
+  ['Quarterly', 'quarterly'], ['Semiannual', 'semiannual']];
+// A version may carry a method or a frequency the buttons do not offer
+// (fixed weights rebalanced annually; a heuristic). 'keep' is that one:
+// read as what it is and saved as it came, never as "manual" - that
+// turned such a basket into buy_and_hold on the next save.
 const rebalancingOf = (v) => {
   if (!v || v.method === 'buy_and_hold') return 'manual';
-  return v.method === 'fixed_weights' && v.rebalance_frequency === 'daily' ? 'daily' : 'keep';
+  return v.method === 'fixed_weights' && REBALANCING[v.rebalance_frequency]
+    ? v.rebalance_frequency : 'keep';
 };
 const METHOD_LABELS = {
   buy_and_hold: 'Manual rebalancing', fixed_weights: 'Fixed weights (periodic rebalancing)', heuristic: 'Heuristic',
 };
-const FREQUENCY_LABELS = { daily: 'daily', monthly: 'monthly', quarterly: 'quarterly', annual: 'annual' };
+const FREQUENCY_LABELS = {
+  daily: 'daily', monthly: 'monthly', quarterly: 'quarterly', semiannual: 'semiannual', annual: 'annual',
+};
 // How a version is rebalanced, in one word: manual, daily, monthly...
 const rebalancingName = (v) => {
   const kind = rebalancingOf(v);
@@ -80,6 +92,7 @@ const PREVIEW_RESTORED = {
   daily: ' restored every day (each day is the weighted sum of the constituents\' changes)',
   monthly: ' restored on the first day of every month',
   quarterly: ' restored on the first day of every quarter',
+  semiannual: ' restored on the first day of every half-year (1 January and 1 July)',
   annual: ' restored on the first day of every year',
 };
 const ENTITY_TYPES = { security: 'Security (stock, ETF, bond)', index: 'Index', fund: 'Fund' };
@@ -607,8 +620,9 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
             Rebalancing is <b>manual</b> (the weights are struck on that date and drift with
             prices until the next version, which is the one that rebalances) or <b>daily</b> (the
             weights are restored every day: each day's return is the weighted sum of the
-            constituents' returns). A benchmark whose latest version is rebalanced on another
-            calendar (monthly, quarterly, annual) keeps it unless one of the two is chosen. Levels are rebuilt from the first
+            constituents' returns) or <b>monthly, quarterly or semiannual</b> (the weights are
+            restored on the first day of each period and drift in between). A new version starts
+            from the choice of the latest one. Levels are rebuilt from the first
             version (base 100) and never loaded by hand.</p>
 
           <div className="controls spp-controls">
@@ -629,9 +643,9 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
                   .map(([k, label]) => <option key={k} value={k}>{label}</option>)}
               </select></div>
             <div className="field"><label>Rebalancing</label>
-              {/* A third choice only when the latest version carries a method
-                  the two do not cover: it is the one a new version keeps. */}
-              <SppSeg items={[['Manual', 'manual'], ['Daily', 'daily'],
+              {/* One more choice only when the latest version carries a method
+                  the buttons do not cover: it is the one a new version keeps. */}
+              <SppSeg items={[...REBALANCING_CHOICES,
                 ...(rebalancingOf(latest) === 'keep' ? [[capital(rebalancingName(latest)), 'keep']] : [])]}
                 value={rebalance} onChange={setRebalance} /></div>
           </div>

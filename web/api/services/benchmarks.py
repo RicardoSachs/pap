@@ -1127,8 +1127,8 @@ def preview(payload: dict) -> dict:
     `rebalance`: "manual" (the weights are struck on the first date and
     drift with prices), "daily" (they are restored on every date, so each
     day's change is the weighted sum of the constituents' changes) or
-    another frequency of fixed weights ("monthly", "quarterly", "annual":
-    restored on the first day of each) - what the editor can save, priced
+    another frequency of fixed weights ("monthly", "quarterly",
+    "semiannual", "annual": restored on the first day of each) - what the editor can save, priced
     by the same code. Anything else reads as "manual".
 
     Weights are normalized by their sum, so a half-typed basket still

@@ -103,6 +103,7 @@ def test_a_periodic_rebalancing_restores_the_weights_on_its_calendar(monkeypatch
     quarterly = svc.preview({"constituents": legs, "rebalance": "quarterly"})
     assert quarterly["rebalance"] == "quarterly"
     assert [r["level"] for r in quarterly["rows"]] == pytest.approx([r["level"] for r in held["rows"]])
+    assert svc.preview({"constituents": legs, "rebalance": "semiannual"})["rebalance"] == "semiannual"
     # A frequency no version can carry is not one.
     assert svc.preview({"constituents": legs, "rebalance": "weekly"})["rebalance"] == "manual"
 

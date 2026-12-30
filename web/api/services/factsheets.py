@@ -1534,7 +1534,6 @@ def create_template(payload: dict) -> dict:
             """, (t["name"], t["team"], t["description"], t["fund"],
                   Jsonb(t["settings"]), Jsonb(t["blocks"])))
         row = cur.fetchone()
-        conn.commit()
         return _row(row)
 
 
@@ -1553,7 +1552,6 @@ def update_template(template_id: int, payload: dict) -> dict | None:
             """, (t["name"], t["team"], t["description"], t["fund"],
                   Jsonb(t["settings"]), Jsonb(t["blocks"]), template_id))
         row = cur.fetchone()
-        conn.commit()
         return _row(row) if row else None
 
 
@@ -1562,5 +1560,4 @@ def delete_template(template_id: int) -> bool:
         cur = conn.cursor()
         cur.execute("DELETE FROM factsheet_template WHERE template_id = %s", (template_id,))
         removed = cur.rowcount > 0
-        conn.commit()
         return removed

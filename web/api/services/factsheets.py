@@ -56,6 +56,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from src.db.connection import get_connection
+from src.pipelines.prices.sbs.valor_cuota import afps
 from src.shared.env import optional
 from web.api.services import benchmarks, portfolios, risk, spp
 
@@ -1388,6 +1389,21 @@ def text_note(ctx: Context, params: dict) -> dict:
 
 # ---- Render ------------------------------------------------------------------
 
+def declared_fund(fund) -> int:
+    """
+    The fund type a sheet or a template names, if the registry declares
+    it; ValueError lists the ones there are. The readers underneath fall
+    back to the first fund for one they do not know (spp.series), so a
+    sheet for a fund that does not exist would print another fund's
+    figures under its own heading.
+    """
+    funds = afps.funds()
+    if not isinstance(fund, int) or isinstance(fund, bool) or fund not in funds:
+        raise ValueError(
+            f"The fund is a fund type number, one of {', '.join(str(f) for f in funds)}.")
+    return fund
+
+
 def render(sheet: dict) -> dict:
     """
     Runs every block of a sheet at one fund type and one control date.
@@ -1397,7 +1413,7 @@ def render(sheet: dict) -> dict:
     fund = sheet.get("fund")
     if fund is None:
         raise ValueError("Choose the fund type of the sheet.")
-    ctx = Context(fund, sheet.get("date") or None)
+    ctx = Context(declared_fund(fund), sheet.get("date") or None)
     out = []
     for item in sheet.get("blocks") or []:
         spec = CATALOG.get(item.get("key"))
@@ -1433,15 +1449,16 @@ def render(sheet: dict) -> dict:
 # ---- Templates ---------------------------------------------------------------
 
 def validate_template(payload: dict) -> dict:
-    """The template as it will be stored; ValueError names what is wrong. PURE."""
+    """The template as it will be stored; ValueError names what is wrong.
+    Reads no database: the fund types come from the AFP registry."""
     name = (payload.get("name") or "").strip()
     if not name:
         raise ValueError("The factsheet needs a name.")
     if len(name) > 120:
         raise ValueError("The name is too long (120 characters at most).")
     fund = payload.get("fund")
-    if fund is not None and (not isinstance(fund, int) or isinstance(fund, bool) or not 0 <= fund <= 9):
-        raise ValueError("The fund is a fund type number.")
+    if fund is not None:
+        declared_fund(fund)
     blocks = payload.get("blocks") or []
     if len(blocks) > MAX_BLOCKS:
         raise ValueError(f"A factsheet holds {MAX_BLOCKS} blocks at most.")

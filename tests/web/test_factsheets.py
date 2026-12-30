@@ -134,6 +134,8 @@ def test_blocks_share_a_row_while_their_widths_fit_six_columns():
     ({"name": " "}, "needs a name"),
     ({"name": "x" * 121}, "too long"),
     ({"name": "A", "fund": "2"}, "fund type"),
+    ({"name": "A", "fund": True}, "fund type"),
+    ({"name": "A", "fund": 7}, "one of 0, 1, 2, 3"),          # not a fund of the registry
     ({"name": "A", "blocks": [{"key": "nope"}]}, "not in the catalog"),
     ({"name": "A", "blocks": [{"key": "text.note", "params": {"text": ["a"]}}]}, "plain value"),
     ({"name": "A", "blocks": [{"key": "text.note", "params": {"text": "x" * 4001}}]}, "too long"),
@@ -471,6 +473,19 @@ def test_the_rolling_blocks_take_exponential_weights(one_benchmark, monkeypatch)
 def test_a_sheet_without_a_fund_is_refused():
     with pytest.raises(ValueError, match="fund"):
         fs.render({"blocks": []})
+
+
+def test_a_sheet_for_a_fund_the_registry_does_not_declare_is_refused(no_database, monkeypatch):
+    # The readers fall back to the first fund for one they do not know:
+    # the sheet would print Fund 0 under a "Fund 7" heading.
+    monkeypatch.setattr(fs.afps, "funds", lambda: [0, 2])
+    with pytest.raises(ValueError, match="one of 0, 2"):
+        fs.render({"fund": 7, "blocks": [{"key": "spp.returns_absolute"}]})
+    with pytest.raises(ValueError, match="one of 0, 2"):
+        fs.validate_template({"name": "A", "fund": 3})
+    assert fs.render({"fund": 2, "blocks": []})["fund"] == 2
+    assert fs.validate_template({"name": "A", "fund": 0})["fund"] == 0
+    assert fs.validate_template({"name": "A"})["fund"] is None      # a template for any fund
 
 
 # ---- Risk --------------------------------------------------------------------

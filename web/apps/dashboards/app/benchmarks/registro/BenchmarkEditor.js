@@ -330,6 +330,10 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
     apiGet(`/api/benchmarks/${p}/changelog`).then((j) => setChangelog(j.changelog || [])).catch(() => setChangelog([]));
   };
   const latest = versions.length ? versions[versions.length - 1] : null;
+  // The versions come in the order they were saved, and a later one can
+  // declare an earlier date: the benchmark is declared from the earliest.
+  const declaredFrom = versions.reduce(
+    (first, v) => (first === null || v.effective_from < first ? v.effective_from : first), null);
 
   // ---- the new version form ----
   const [effectiveFrom, setEffectiveFrom] = useState('');
@@ -808,8 +812,8 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
             {current?.to && current.prices_to > current.to
               ? <b className="neg"> Behind its prices: the constituents have data to {fDate(current.prices_to)}. Rebuild it.</b>
               : ''}
-            {current?.points > 0 && versions.length > 0 && current.from > versions[0].effective_from
-              ? ` Declared from ${fDate(versions[0].effective_from)}, built from ${fDate(current.from)}: the first date every series of the basket has data.`
+            {current?.points > 0 && declaredFrom && current.from > declaredFrom
+              ? ` Declared from ${fDate(declaredFrom)}, built from ${fDate(current.from)}: the first date every series of the basket has data.`
               : ''}
           </p>
           {current?.points > 0 && (

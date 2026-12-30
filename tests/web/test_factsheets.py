@@ -64,6 +64,25 @@ def test_cumulative_alpha_is_the_house_minus_each_line_in_basis_points():
     assert fs.cumulative_alpha(lines, "NOBODY") == []
 
 
+def test_a_benchmark_that_starts_late_is_left_out_of_a_period_comparison():
+    lines = [
+        {"name": "HOUSE", "points": [["2026-01-02", 10.0], ["2026-01-05", 10.2], ["2026-03-02", 10.4]]},
+        {"name": "OTHER", "points": [["2026-01-02", 20.0], ["2026-03-02", 20.4]]},
+        {"name": "EMPTY", "points": []},
+        # One day the house does not quote, and a start within the week.
+        {"name": "Index", "benchmark": True,
+         "points": [["2026-01-04", 99.0], ["2026-01-05", 100.0], ["2026-03-02", 103.0]]},
+        {"name": "Young", "benchmark": True, "points": [["2026-03-02", 50.0]]},
+        {"name": "Blank", "benchmark": True, "points": []},
+    ]
+    kept, left_out = fs.covering_benchmarks(lines, "HOUSE")
+    assert [s["name"] for s in kept] == ["HOUSE", "OTHER", "Index"]
+    assert kept[2]["points"] == [["2026-01-05", 100.0], ["2026-03-02", 103.0]]
+    assert left_out == ["Young", "Blank"]
+    # Without the house there is no grid to hold a benchmark to.
+    assert fs.covering_benchmarks(lines, "NOBODY") == (kept[:2], [])
+
+
 def test_lines_are_labelled_by_short_names():
     assert [fs.short_afp(n) for n in ("HABITAT", "INTEGRA", "PRIMA", "PROFUTURO", "PROFUTURO F3")] == [
         "HAB", "INT", "PRI", "PRO", "PRO"]
@@ -188,6 +207,37 @@ def test_the_render_formats_a_table_and_survives_the_blocks_that_fail(no_databas
     assert empty["kind"] == "error"
     assert heading == {"key": "text.heading", "title": "Section heading", "kind": "heading",
                        "text": "Risk", "width": "full", "height": "normal"}
+
+
+def test_the_charts_by_afp_draw_the_benchmarks_that_cover_the_period(no_database, monkeypatch):
+    def series(fund, afps, metric, start, end, benchmarks=False):
+        # The service leaves the benchmarks out unless asked: without the
+        # flag the two charts drew the AFPs alone.
+        return {"series": [
+            {"afp": "HOUSE", "points": [["2026-01-02", 10.0], ["2026-01-05", 10.2], ["2026-03-02", 10.4]]},
+            {"afp": "OTHER", "points": [["2026-01-02", 20.0], ["2026-01-05", 20.2], ["2026-03-02", 20.4]]},
+        ] + ([
+            # It also quotes a day the house does not: the line leaves from zero.
+            {"afp": "Index", "benchmark": True,
+             "points": [["2026-01-01", 90.0], ["2026-01-02", 100.0], ["2026-03-02", 103.0]]},
+            {"afp": "Young", "benchmark": True, "points": [["2026-03-02", 50.0]]},
+        ] if benchmarks else [])}
+
+    monkeypatch.setattr(fs.spp, "series", series)
+    chart, level = fs.render({"fund": 2, "blocks": [
+        {"key": "spp.alpha_chart"}, {"key": "spp.unit_value_chart"}]})["blocks"]
+    other, index = chart["traces"]
+    # The young index does not cut the AFPs' history: it is named instead.
+    assert (other["name"], other["x"][0]) == ("OTHER", "2026-01-02")
+    assert other["y"] == pytest.approx([0.0, 100.0, 200.0])
+    assert index["name"] == "Index" and index["benchmark"] is True and index["short"] == "BMK2"
+    assert index["dash"] == "dot" and index["y"] == pytest.approx([0.0, 100.0])
+    assert "Young" in chart["note"] and "Index" not in chart["note"]
+
+    assert [(t["name"], t["x"][0], t["y"][0]) for t in level["traces"]] == [
+        ("HOUSE", "2026-01-02", 100.0), ("OTHER", "2026-01-02", 100.0), ("Index", "2026-01-02", 100.0)]
+    assert level["traces"][2]["y"][-1] == pytest.approx(103.0) and level["traces"][2]["dash"] == "dot"
+    assert "Young" in level["note"]
 
 
 def test_a_period_starts_at_the_close_the_return_tables_use_as_base(no_database, monkeypatch):

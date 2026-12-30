@@ -320,6 +320,8 @@ def delete_version(procode: str, version_id: int) -> dict:
     except LookupError as exc:
         detail = str(exc) if "Version" in str(exc) else f"No benchmark named {procode}."
         raise HTTPException(status_code=404, detail=detail) from None
+    except BenchmarkInUse as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     bench = svc.get(procode)

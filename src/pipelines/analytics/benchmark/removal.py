@@ -34,7 +34,9 @@ logger = logging.getLogger(__name__)
 
 class BenchmarkInUse(ValueError):
     """The benchmark's level series is a constituent (price or FX leg) of
-    another benchmark: removing it would break that one's definition."""
+    another benchmark: removing it would break that one's definition, and
+    removing one of its versions would leave that one on levels computed
+    from the series as it was."""
 
 
 class LastVersion(ValueError):
@@ -78,6 +80,32 @@ def referencing_portfolio(conn) -> list[tuple[str, str]]:
             if r["table_name"] not in _DEFINITION_TABLES]
 
 
+def holders(conn, series_id, portfolio_id: int) -> list[str]:
+    """
+    The names of the OTHER benchmarks that hold a level series as a
+    constituent, on either side of a conversion too. Every version of the
+    holder counts, not only the governing one: versions are append-only,
+    so a basket that held the series still references it after a newer
+    version dropped it. Reads only.
+    """
+    if series_id is None:
+        return []
+    cur = conn.cursor()
+    cur.execute(
+        """
+        SELECT DISTINCT p.display_name, p.procode
+        FROM benchmark_constituent c
+        JOIN dim_benchmark_version v ON v.version_id = c.version_id
+        JOIN dim_portfolio p ON p.portfolio_id = v.portfolio_id
+        WHERE (c.series_id = %s OR c.fx_series_id = %s
+               OR c.fx_divisor_series_id = %s)
+          AND v.portfolio_id <> %s
+        ORDER BY p.procode
+        """,
+        (series_id, series_id, series_id, portfolio_id))
+    return [h["display_name"] or h["procode"] for h in cur.fetchall()]
+
+
 def delete_benchmark(conn, portfolio_id: int) -> dict:
     """
     Removes a benchmark and everything that stands on it: every row that
@@ -99,30 +127,13 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
     pid, eid, sid = bench["portfolio_id"], bench["entity_id"], bench["series_id"]
     cur = conn.cursor()
 
-    if sid is not None:
-        # Every version of the holder counts, not only the governing one:
-        # versions are append-only, so a basket that held this series still
-        # references it after a newer version dropped it.
-        cur.execute(
-            """
-            SELECT DISTINCT p.display_name, p.procode
-            FROM benchmark_constituent c
-            JOIN dim_benchmark_version v ON v.version_id = c.version_id
-            JOIN dim_portfolio p ON p.portfolio_id = v.portfolio_id
-            WHERE (c.series_id = %s OR c.fx_series_id = %s
-                   OR c.fx_divisor_series_id = %s)
-              AND v.portfolio_id <> %s
-            ORDER BY p.procode
-            """,
-            (sid, sid, sid, pid))
-        holders = cur.fetchall()
-        if holders:
-            names = ", ".join(h["display_name"] or h["procode"] for h in holders)
-            raise BenchmarkInUse(
-                f"{bench['display_name'] or bench['procode']} is a constituent of "
-                f"{names}. Remove {'that benchmark' if len(holders) == 1 else 'those benchmarks'} "
-                "first: a new version of it would not release this one, because "
-                "the versions already declared stay.")
+    held_by = holders(conn, sid, pid)
+    if held_by:
+        raise BenchmarkInUse(
+            f"{bench['display_name'] or bench['procode']} is a constituent of "
+            f"{', '.join(held_by)}. Remove {'that benchmark' if len(held_by) == 1 else 'those benchmarks'} "
+            "first: a new version of it would not release this one, because "
+            "the versions already declared stay.")
 
     removed: dict[str, int] = {}
 
@@ -175,8 +186,10 @@ def delete_benchmark(conn, portfolio_id: int) -> dict:
 def removable_version(conn, portfolio_id: int, version_id: int) -> dict:
     """
     The version, when it can be removed. Raises LookupError for an unknown
-    benchmark or a version that is not one of its own, and LastVersion when
-    it is the only one. Reads only.
+    benchmark or a version that is not one of its own, LastVersion when it
+    is the only one, and BenchmarkInUse when another benchmark holds this
+    one's level series: the removal rebuilds these levels, and that one
+    would keep the levels it computed from the old ones. Reads only.
     """
     bench = benchmark(conn, portfolio_id)
     if bench is None or bench["portfolio_type"] != PORTFOLIO_TYPE:
@@ -190,6 +203,12 @@ def removable_version(conn, portfolio_id: int, version_id: int) -> dict:
         raise LastVersion(
             f"Version {version_id} is the only version of {name}: "
             "remove the benchmark instead.")
+    held_by = holders(conn, bench["series_id"], portfolio_id)
+    if held_by:
+        raise BenchmarkInUse(
+            f"{name} is a constituent of {', '.join(held_by)}: removing a version changes "
+            f"its levels, and {'that benchmark' if len(held_by) == 1 else 'those benchmarks'} "
+            "would keep the ones computed from the series as it was.")
     return found
 
 
@@ -204,12 +223,30 @@ def delete_version(conn, portfolio_id: int, version_id: int) -> dict:
     run's daily row for the benchmark goes with the valuation it was
     computed from; that run writes it again for the days it covers.
 
+    The tracking error measured against the benchmark goes from the first
+    date this version's holdings were struck: those rows were computed
+    with its weights, and the scheduled run only appends after the last
+    stored date, so they would never be computed again and the history
+    would mix two baskets. The earlier rows stay - the holdings behind
+    them are another version's and do not change - and the scheduled run
+    extends the history from there with the baskets that remain.
+
     Raises as removable_version() does. Returns the rows removed per table.
     The caller commits.
     """
     removable_version(conn, portfolio_id, version_id)
     bench = benchmark(conn, portfolio_id)
     cur = conn.cursor()
+    cur.execute(
+        "SELECT MIN(date) AS first FROM fact_positions_model "
+        "WHERE portfolio_id = %s AND version_id = %s", (portfolio_id, version_id))
+    struck = cur.fetchone()["first"]
+    removed: dict[str, int] = {"fact_tracking_error": 0}
+    if struck is not None:
+        cur.execute(
+            "DELETE FROM fact_tracking_error WHERE benchmark_portfolio_id = %s AND date >= %s",
+            (portfolio_id, struck))
+        removed["fact_tracking_error"] = cur.rowcount
     cur.execute(
         "UPDATE dim_benchmark_version SET supersedes_version_id = NULL "
         "WHERE supersedes_version_id = %s", (version_id,))
@@ -223,7 +260,6 @@ def delete_version(conn, portfolio_id: int, version_id: int) -> dict:
          "DELETE FROM fact_portfolio_valuation WHERE portfolio_id = %s", portfolio_id),
         ("fact_prices", "DELETE FROM fact_prices WHERE series_id = %s", bench["series_id"]),
     ]
-    removed: dict[str, int] = {}
     for table, sql, key in steps:
         if key is None:
             removed[table] = 0
@@ -234,4 +270,4 @@ def delete_version(conn, portfolio_id: int, version_id: int) -> dict:
         f"benchmark {bench['procode']} (portfolio_id={portfolio_id}): version {version_id} "
         f"removed: {removed}")
     return {"procode": bench["procode"], "display_name": bench["display_name"],
-            "version_id": version_id, "removed": removed}
+            "version_id": version_id, "struck": struck, "removed": removed}

@@ -512,7 +512,10 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
       loadVersions(procode);
       setVersionEcho(t.error
         ? { ok: false, text: `Version ${v.version_id} was not removed and the series is intact: ${t.error}` }
-        : { ok: true, text: `Version ${v.version_id} removed; ${label} rebuilt from the versions that remain.` });
+        : { ok: true, text: `Version ${v.version_id} removed; ${label} rebuilt from the versions that remain.`
+          + (t.result?.tracking_error_removed
+            ? ` ${nInt(t.result.tracking_error_removed)} tracking error row(s) from ${fDate(t.result.tracking_error_from)} on were computed with it and went too: the scheduled run computes them again, or run the history from Risk.`
+            : '') });
     }));
   };
 

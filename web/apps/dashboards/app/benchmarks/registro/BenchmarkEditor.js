@@ -618,7 +618,7 @@ export default function BenchmarkEditor({ busy, task, start, onTaskDone }) {
           <p className="page-sub">The basket is <b>append-only</b>: changing weights or constituents
             edits nothing, it creates a new version from its effective date, with a reason.
             Rebalancing is <b>manual</b> (the weights are struck on that date and drift with
-            prices until the next version, which is the one that rebalances) or <b>daily</b> (the
+            prices until the next version, which is the one that rebalances), <b>daily</b> (the
             weights are restored every day: each day's return is the weighted sum of the
             constituents' returns) or <b>monthly, quarterly or semiannual</b> (the weights are
             restored on the first day of each period and drift in between). A new version starts
